@@ -58,6 +58,11 @@ export const connectS7        = (d) => api.post('/connections/s7/connect',      
 export const readS7           = (d) => api.post('/connections/s7/read',           d).then(r => r.data);
 export const disconnectS7     = (d) => api.post('/connections/s7/disconnect',     d).then(r => r.data);
 
+export const connectIec61850    = (d) => api.post('/connections/iec61850/connect',    d).then(r => r.data);
+export const browseIec61850     = (d) => api.post('/connections/iec61850/browse',     d).then(r => r.data);
+export const readIec61850       = (d) => api.post('/connections/iec61850/read',       d).then(r => r.data);
+export const disconnectIec61850 = (d) => api.post('/connections/iec61850/disconnect', d).then(r => r.data);
+
 export const pingNode         = (d) => api.post('/connections/ping',              d).then(r => r.data);
 
 export const snmpWalk         = (d) => api.post('/connections/snmp/walk',         d).then(r => r.data);

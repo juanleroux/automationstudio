@@ -10,6 +10,7 @@ import {
   connectEnip, enipTags, readEnip, disconnectEnip,
   connectS7, readS7, disconnectS7,
   snmpWalk, snmpGet, snmpSet,
+  connectIec61850, browseIec61850, readIec61850, disconnectIec61850,
 } from '../../api/client';
 
 // ─── Shared ───────────────────────────────────────────────────────────────────
@@ -996,6 +997,208 @@ function SnmpTab() {
   );
 }
 
+// ─── IEC 61850 tab ────────────────────────────────────────────────────────────
+
+function Iec61850Tree({ sessionId, onAddWatch }) {
+  const [nodes, setNodes] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    setLoading(true);
+    browseIec61850({ sessionId, path: '' })
+      .then(r => { if (r.success) setNodes(r.nodes.map(n => ({ ...n, expanded: false, children: null }))); })
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  }, [sessionId]);
+
+  const updateAt = (tree, [idx, ...rest], updater) =>
+    tree.map((n, i) => i !== idx ? n : rest.length ? { ...n, children: updateAt(n.children || [], rest, updater) } : updater(n));
+
+  const toggle = async (pathArr, node) => {
+    if (!node.hasChildren) return;
+    if (node.expanded) {
+      setNodes(prev => updateAt(prev, pathArr, n => ({ ...n, expanded: false })));
+      return;
+    }
+    setNodes(prev => updateAt(prev, pathArr, n => ({ ...n, _loading: true })));
+    try {
+      const r = await browseIec61850({ sessionId, path: node.path });
+      const children = r.success ? r.nodes.map(n => ({ ...n, expanded: false, children: null })) : [];
+      setNodes(prev => updateAt(prev, pathArr, n => ({ ...n, expanded: true, children, _loading: false })));
+    } catch {
+      setNodes(prev => updateAt(prev, pathArr, n => ({ ...n, _loading: false })));
+    }
+  };
+
+  const TYPE_COLOR = { LD: '#6366f1', LN: '#8b5cf6', DO: 'var(--accent)' };
+
+  const renderNodes = (nodeList, pathArr = []) => nodeList.map((node, i) => {
+    const myPath = [...pathArr, i];
+    const depth = pathArr.length;
+    return (
+      <div key={node.path || i}>
+        <div
+          style={{ display: 'flex', alignItems: 'center', padding: `3px 12px 3px ${12 + depth * 16}px`, gap: 4, cursor: node.hasChildren ? 'pointer' : 'default' }}
+          onClick={() => toggle(myPath, node)}
+        >
+          <span style={{ width: 14, flexShrink: 0, display: 'flex', alignItems: 'center', color: 'var(--text-muted)' }}>
+            {node.hasChildren
+              ? (node.expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
+              : <span style={{ width: 12 }} />}
+          </span>
+          {node._loading
+            ? <Loader size={11} style={{ animation: 'spin 1s linear infinite', color: 'var(--text-muted)', flexShrink: 0 }} />
+            : <Circle size={8} fill={node.isReadable ? TYPE_COLOR[node.type] || 'var(--accent)' : 'transparent'} style={{ color: 'var(--border)', flexShrink: 0 }} />}
+          <span style={{ fontSize: 12, color: 'var(--text-primary)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {node.name}
+          </span>
+          <span style={{ fontSize: 10, color: TYPE_COLOR[node.type] || 'var(--text-disabled)', marginRight: 4, flexShrink: 0 }}>{node.type}</span>
+          {node.isReadable && (
+            <button title="Add to watch list" onClick={e => { e.stopPropagation(); onAddWatch(node); }}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 2px', color: 'var(--accent)' }}>
+              <Plus size={12} />
+            </button>
+          )}
+        </div>
+        {node.expanded && node.children && renderNodes(node.children, myPath)}
+      </div>
+    );
+  });
+
+  if (loading) return (
+    <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: 12, gap: 6 }}>
+      <Loader size={13} style={{ animation: 'spin 1s linear infinite' }} /> Loading logical devices…
+    </div>
+  );
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', fontSize: 12 }}>
+      {nodes.length === 0
+        ? <div style={{ padding: '16px 14px', color: 'var(--text-disabled)', fontSize: 12 }}>No logical devices found</div>
+        : renderNodes(nodes)}
+    </div>
+  );
+}
+
+function Iec61850Tab() {
+  const [host, setHost]             = useState('host.docker.internal');
+  const [port, setPort]             = useState('102');
+  const [connecting, setConnecting] = useState(false);
+  const [sessionId, setSessionId]   = useState(null);
+  const [error, setError]           = useState(null);
+  const [watchList, setWatchList]   = useState([]);
+  const [polling, setPolling]       = useState(false);
+  const pollRef = useRef(null);
+
+  const connected = !!sessionId;
+
+  const connect = async () => {
+    setConnecting(true); setError(null);
+    try {
+      const r = await connectIec61850({ host: host.trim(), port });
+      if (r.success) setSessionId(r.sessionId);
+      else setError(r.error);
+    } catch (e) { setError(e.message); }
+    setConnecting(false);
+  };
+
+  const disconnect = async () => {
+    clearInterval(pollRef.current);
+    if (sessionId) { try { await disconnectIec61850({ sessionId }); } catch {} }
+    setSessionId(null); setWatchList([]); setPolling(false);
+  };
+
+  const addToWatch = (node) => {
+    setWatchList(prev => prev.find(w => w.ref === node.ref)
+      ? prev
+      : [...prev, { ref: node.ref, name: node.name, value: null, timestamp: null }]);
+  };
+
+  const readAll = useCallback(async () => {
+    if (!sessionId || watchList.length === 0) return;
+    try {
+      const r = await readIec61850({ sessionId, references: watchList.map(w => w.ref) });
+      if (r.success) {
+        setWatchList(prev => prev.map(w => {
+          const found = r.values.find(v => v.reference === w.ref);
+          return found ? { ...w, value: found.error ? `Error: ${found.error}` : found.value, timestamp: found.timestamp } : w;
+        }));
+      } else setError(r.error);
+    } catch (e) { setError(e.message); }
+  }, [sessionId, watchList]);
+
+  useEffect(() => {
+    if (polling && connected) {
+      readAll();
+      pollRef.current = setInterval(readAll, 2000);
+      return () => clearInterval(pollRef.current);
+    }
+    clearInterval(pollRef.current);
+  }, [polling, connected, readAll]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 14px', borderBottom: '1px solid var(--border)', background: 'var(--bg-surface)', flexShrink: 0, flexWrap: 'wrap' }}>
+        <input className="input" style={{ width: 180 }} placeholder="Host / IP" value={host} onChange={e => setHost(e.target.value)} disabled={connected} />
+        <input className="input" style={{ width: 72 }} placeholder="Port" value={port} onChange={e => setPort(e.target.value)} disabled={connected} />
+        <button className={`btn ${connected ? 'btn-secondary' : 'btn-primary'}`} style={{ flexShrink: 0 }} onClick={connected ? disconnect : connect} disabled={connecting || (!connected && !host.trim())}>
+          {connected ? 'Disconnect' : 'Connect'}
+        </button>
+        <StatusDot connected={connected} connecting={connecting} />
+        {connected && <span style={{ fontSize: 11, color: '#22c55e' }}>Connected</span>}
+      </div>
+      <DockerHint host={host} />
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      {!connected ? (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: 'var(--text-disabled)', fontSize: 13 }}>
+          <span>Enter IEC 61850 MMS server details and click Connect</span>
+          <span style={{ fontSize: 11 }}>Default MMS port: 102 · Requires node-iec61850 package</span>
+        </div>
+      ) : (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            <SectionLabel>Data Model Browser <span style={{ fontSize: 10, color: 'var(--text-disabled)', fontWeight: 400 }}>· Click ● on a data object to add it to the watch list</span></SectionLabel>
+            <Iec61850Tree sessionId={sessionId} onAddWatch={addToWatch} />
+          </div>
+          <div style={{ height: 220, display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border)' }}>
+            <SectionLabel right={
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                <button className="btn btn-ghost" style={{ fontSize: 11, padding: '2px 8px' }} onClick={() => setPolling(p => !p)}>
+                  {polling ? '⏸ Pause' : '▶ Auto 2s'}
+                </button>
+                <IconBtn icon={RefreshCw} title="Read now" onClick={readAll} disabled={watchList.length === 0} />
+                <IconBtn icon={Trash2} title="Clear all" onClick={() => { setWatchList([]); setPolling(false); }} />
+              </div>
+            }>
+              Watch List ({watchList.length})
+            </SectionLabel>
+            <div style={{ flex: 1, overflowY: 'auto' }}>
+              {watchList.length === 0 ? (
+                <div style={{ padding: '16px 14px', color: 'var(--text-disabled)', fontSize: 12 }}>Browse the data model above and click ● to add items</div>
+              ) : (
+                <table className="data-table" style={{ fontSize: 11 }}>
+                  <thead><tr><th>Reference</th><th style={{ textAlign: 'right' }}>Value</th><th>Timestamp</th><th style={{ width: 28 }}></th></tr></thead>
+                  <tbody>
+                    {watchList.map(w => (
+                      <tr key={w.ref}>
+                        <td style={{ fontFamily: 'monospace', fontSize: 10 }}>{w.ref}</td>
+                        <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--accent)', fontWeight: 600 }}>{fmtVal(w.value)}</td>
+                        <td style={{ color: 'var(--text-disabled)' }}>{fmtTime(w.timestamp)}</td>
+                        <td><IconBtn icon={Trash2} onClick={() => setWatchList(prev => prev.filter(x => x.ref !== w.ref))} /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main view ────────────────────────────────────────────────────────────────
 
 const TABS = [
@@ -1003,8 +1206,9 @@ const TABS = [
   { id: 'mqtt',     label: 'MQTT',         component: MqttTab     },
   { id: 'modbus',   label: 'Modbus TCP',   component: ModbusTab   },
   { id: 'enip',     label: 'EtherNet/IP',  component: EnipTab     },
-  { id: 'profinet', label: 'PROFINET',     component: ProfinetTab },
-  { id: 'snmp',     label: 'SNMP',         component: SnmpTab     },
+  { id: 'profinet', label: 'PROFINET',     component: ProfinetTab  },
+  { id: 'snmp',     label: 'SNMP',         component: SnmpTab      },
+  { id: 'iec61850', label: 'IEC 61850',    component: Iec61850Tab  },
 ];
 
 export default function CommTestView() {
