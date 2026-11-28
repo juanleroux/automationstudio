@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.206",
+    "subject": "fix: IEC 61850 watch list uses node.path (not undefined node.ref) when adding items"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.205",
     "subject": "fix: IEC 61850 data model browser expansion — full hierarchy traversal for LN/DO/DA"
   },

@@ -1150,9 +1150,10 @@ function Iec61850Tab() {
   };
 
   const addToWatch = (node) => {
-    setWatchList(prev => prev.find(w => w.ref === node.ref)
+    const ref = node.path;
+    setWatchList(prev => prev.find(w => w.ref === ref)
       ? prev
-      : [...prev, { ref: node.ref, name: node.name, value: null, timestamp: null }]);
+      : [...prev, { ref, name: node.name, value: null, timestamp: null }]);
   };
 
   const readAll = useCallback(async () => {
