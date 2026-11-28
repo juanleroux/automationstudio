@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.213",
+    "subject": "fix: COTP CC now echoes called-TSAP (c1) and TPDU-size (c0) from CR so TMW/Ignition validates it correctly"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.212",
     "subject": "debug: log first raw bytes from each MMS connection to diagnose Ignition immediate-close"
   },

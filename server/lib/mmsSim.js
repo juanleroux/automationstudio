@@ -190,8 +190,22 @@ class MmsConn {
     if (type === 0xe0) { // COTP CR
       console.log('[mmsSim] COTP CR received, hex:', cotp.toString('hex'));
       const srcRef = cotp.length >= 6 ? (cotp[4] << 8) | cotp[5] : 1;
-      // CC: minimal class-0 response — LI=6, type=0xD0, DST-REF=srcRef, SRC-REF=0x0001, CLASS=0x00
-      const cc = Buffer.from([0x06, 0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
+      // Parse CR parameters: c0=TPDU-size, c1=called-TSAP, c2=calling-TSAP
+      let calledTsap = null, tpduSize = Buffer.from([0x0a]);
+      let poff = 7; // LI(1)+type(1)+dst(2)+src(2)+class(1)
+      while (poff + 1 < cotp.length) {
+        const pid = cotp[poff++], plen = cotp[poff++];
+        const pval = cotp.slice(poff, poff + plen); poff += plen;
+        if (pid === 0xc1) calledTsap = pval;
+        if (pid === 0xc0) tpduSize = pval;
+      }
+      // CC: echo called-TSAP (c1) and TPDU-size (c0) so TMW/Ignition validates correctly
+      const ccFixed = Buffer.from([0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
+      const params = [Buffer.from([0xc0, tpduSize.length, ...tpduSize])];
+      if (calledTsap) params.push(Buffer.from([0xc1, calledTsap.length, ...calledTsap]));
+      const ccBody = Buffer.concat([ccFixed, ...params]);
+      const cc = Buffer.concat([Buffer.from([ccBody.length]), ccBody]);
+      console.log('[mmsSim] Sending COTP CC, hex:', cc.toString('hex'));
       this.socket.write(wrapTpkt(cc));
       this.state = 'COTP_CONN';
     } else if (type === 0xf0) { // COTP DT
