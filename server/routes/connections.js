@@ -814,7 +814,7 @@ function applyModbusItems(table, items) {
   }
 }
 
-router.post('/sim/modbus/start', (req, res) => {
+router.post('/sim/modbus/start', async (req, res) => {
   const { port = 5020, unitId = 1, items = [] } = req.body;
   let modbus;
   try { modbus = require('modbus-serial'); }
