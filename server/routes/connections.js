@@ -1,8 +1,50 @@
 const express = require('express');
 const router = express.Router();
 const net = require('net');
+const fs = require('fs');
+const path = require('path');
 const { MmsServer } = require('../lib/mmsSim');
 const { MmsClient } = require('../lib/mmsClient');
+
+// ─── IEC 61850 sim persistence ────────────────────────────────────────────────
+// Persists last-started IEC 61850 sim config so it auto-restores on container
+// restart, keeping port 102 open for Ignition even before the UI is opened.
+const simStateDir = path.join(__dirname, '../config');
+const iec61850StatePath = path.join(simStateDir, 'iec61850_sim.json');
+
+function saveIec61850State(port, objects) {
+  try {
+    if (!fs.existsSync(simStateDir)) fs.mkdirSync(simStateDir, { recursive: true });
+    fs.writeFileSync(iec61850StatePath, JSON.stringify({ port, objects }, null, 2));
+  } catch (e) {
+    console.error('[iec61850 persist] Failed to save state:', e.message);
+  }
+}
+
+function clearIec61850State() {
+  try { if (fs.existsSync(iec61850StatePath)) fs.unlinkSync(iec61850StatePath); } catch {}
+}
+
+async function restoreIec61850Sim() {
+  if (!fs.existsSync(iec61850StatePath)) return;
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(iec61850StatePath, 'utf8')); } catch { return; }
+  const { port = 102, objects = [] } = saved;
+  const key = `sim:iec61850:${port}`;
+  if (simStore.has(key)) return;
+  const model = {};
+  for (const obj of objects) {
+    if (obj.path) model[obj.path] = { type: obj.dataType || 'float', value: obj.value ?? '0' };
+  }
+  const server = new MmsServer(model);
+  try {
+    await server.start(parseInt(port));
+    simStore.set(key, { type: 'iec61850_sim', server, model });
+    console.log(`[iec61850 persist] Auto-restored IEC 61850 sim on port ${port} with ${objects.length} object(s)`);
+  } catch (err) {
+    console.error(`[iec61850 persist] Auto-restore failed on port ${port}:`, err.message);
+  }
+}
 
 // ─── Session store ────────────────────────────────────────────────────────────
 // key: "opc:host:port" | "mqtt:host:port" | "modbus:host:port:unitId"
@@ -1006,6 +1048,7 @@ router.post('/sim/iec61850/start', async (req, res) => {
   try {
     await server.start(parseInt(port));
     simStore.set(key, { type: 'iec61850_sim', server, model });
+    saveIec61850State(parseInt(port), objects);
     res.json({ success: true, key, hint: `localhost:${port}` });
   } catch (err) {
     res.json({ success: false, error: err.message });
@@ -1027,8 +1070,12 @@ router.post('/sim/iec61850/stop', async (req, res) => {
   if (sim) {
     try { await sim.server.stop(); } catch {}
     simStore.delete(key);
+    clearIec61850State();
   }
   res.json({ success: true });
 });
+
+// Auto-restore IEC 61850 sim from last saved state (runs once at module load)
+restoreIec61850Sim().catch(() => {});
 
 module.exports = router;
