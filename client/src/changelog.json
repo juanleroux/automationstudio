@@ -1,6 +1,6 @@
 [
   {
-    "hash": "HEAD",
+    "hash": "d57ad08",
     "date": "2026-11-28",
     "version": "v1.2.197",
     "subject": "feat: add IEC 61850 MMS tab to Connections view"

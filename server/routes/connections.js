@@ -516,7 +516,7 @@ router.post('/iec61850/connect', async (req, res) => {
   if (!host) return res.status(400).json({ error: 'Host required' });
 
   const lib = iecLib();
-  if (!lib) return res.status(500).json({ error: 'node-iec61850 package not available — run: npm install node-iec61850' });
+  if (!lib) return res.status(500).json({ error: 'IEC 61850 package not available — install a compatible Node.js binding (e.g. node-iec61850) and restart the server' });
 
   const key = `iec61850:${host}:${port}`;
   if (store.has(key)) {

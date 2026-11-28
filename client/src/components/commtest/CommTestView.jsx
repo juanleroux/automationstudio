@@ -1153,7 +1153,7 @@ function Iec61850Tab() {
       {!connected ? (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, color: 'var(--text-disabled)', fontSize: 13 }}>
           <span>Enter IEC 61850 MMS server details and click Connect</span>
-          <span style={{ fontSize: 11 }}>Default MMS port: 102 · Requires node-iec61850 package</span>
+          <span style={{ fontSize: 11 }}>Default MMS port: 102 · Requires a Node.js IEC 61850 binding installed on the server</span>
         </div>
       ) : (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
