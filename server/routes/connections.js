@@ -549,12 +549,36 @@ router.post('/iec61850/browse', async (req, res) => {
       return res.json({ success: true, nodes: domains.map(d => ({ path: d, name: d, type: 'LD', hasChildren: true })) });
     }
 
-    // Domain selected: list named variables (logical nodes)
+    // Get all full variable names in the domain (e.g. "MMXU1.PhV.phsA.cVal.mag.f")
     const domain = slashParts[0];
-    const lns = await s.client.getNameList(0, domain);
-    return res.json({ success: true, nodes: lns.map(ln => ({
-      path: `${domain}/${ln}`, name: ln, type: 'LN', hasChildren: false, isReadable: true,
-    })) });
+    const allVars = await s.client.getNameList(0, domain);
+
+    if (slashParts.length === 1) {
+      // LN level: extract unique LN names (first dot-segment)
+      const lns = [...new Set(allVars.map(v => v.split('.')[0]))];
+      return res.json({ success: true, nodes: lns.map(ln => ({
+        path: `${domain}/${ln}`, name: ln, type: 'LN', hasChildren: true,
+      })) });
+    }
+
+    // Deeper levels: slashParts[1..] joined with '.' gives the dot-path so far
+    // e.g. path "TEMPLATE/MMXU1/PhV" → relPath "MMXU1.PhV"
+    const relPath = slashParts.slice(1).join('.');
+    const prefix = relPath + '.';
+    const filtered = allVars.filter(v => v.startsWith(prefix));
+    if (filtered.length === 0) return res.json({ success: true, nodes: [] });
+
+    const nextSegs = [...new Set(filtered.map(v => v.slice(prefix.length).split('.')[0]))];
+    return res.json({ success: true, nodes: nextSegs.map(seg => {
+      const childRelPath = `${relPath}.${seg}`;
+      const isLeaf = !allVars.some(v => v.startsWith(`${childRelPath}.`));
+      return {
+        path: `${domain}/${relPath}/${seg}`,
+        name: seg,
+        hasChildren: !isLeaf,
+        isReadable: isLeaf,
+      };
+    }) });
   } catch (err) {
     res.json({ success: false, error: err.message });
   }
@@ -568,8 +592,14 @@ router.post('/iec61850/read', async (req, res) => {
   s.lastUsed = Date.now();
 
   try {
-    // Convert IEC 61850 references (DOMAIN/LN$FC$DO) to MMS paths (DOMAIN/LN.DO)
-    const paths = references.map(r => r.replace(/\$/g, '.'));
+    // Convert browse paths (DOMAIN/LN/DO/DA/…) to MMS paths (DOMAIN/LN.DO.DA…)
+    // Also handles legacy $ notation from real IEC 61850 devices.
+    const toMmsPath = (r) => {
+      const si = r.indexOf('/');
+      if (si < 0) return r;
+      return r.slice(0, si + 1) + r.slice(si + 1).replace(/\//g, '.').replace(/\$/g, '.');
+    };
+    const paths = references.map(toMmsPath);
     const results = await s.client.read(paths);
     const ts = new Date().toISOString();
     const values = references.map((ref, i) => ({

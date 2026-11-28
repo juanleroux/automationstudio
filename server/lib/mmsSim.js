@@ -286,11 +286,11 @@ class MmsConn {
     } else {
       if (scopeType === 'domain' && scopeDomain) {
         const prefix = scopeDomain + '/';
-        const lns = new Set();
-        for (const key of Object.keys(this.model)) {
-          if (key.startsWith(prefix)) lns.add(key.slice(prefix.length).split('.')[0]);
-        }
-        names = [...lns];
+        // Return full variable names (MMXU1.PhV.phsA.cVal.mag.f, …) so the
+        // client can build the full hierarchy without extra round-trips.
+        names = Object.keys(this.model)
+          .filter(k => k.startsWith(prefix))
+          .map(k => k.slice(prefix.length));
       } else {
         names = Object.keys(this.model);
       }
