@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.208",
+    "subject": "fix: COTP CC body started with spurious 0x00 byte causing connection timeout"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.207",
     "subject": "fix: IEC 61850 simulator Session AC SPDU length covers full SPDU including AARE; COTP CC echoes TSAPs; add protocol debug logging"
   },

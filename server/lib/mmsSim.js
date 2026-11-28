@@ -193,11 +193,12 @@ class MmsConn {
         }
         pOff += 2 + pLen;
       }
-      // CC: DST-REF=srcRef, SRC-REF=0x0001, CLASS=0x00, plus echoed TSAPs
-      const ccFixed = Buffer.from([0x00, 0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
-      const ccParams = tsapParams.length ? Buffer.concat(tsapParams) : Buffer.alloc(0);
-      const ccLi = ccFixed.length + ccParams.length; // LI = bytes after LI byte
-      const cc = Buffer.concat([Buffer.from([ccLi]), ccFixed, ccParams]);
+      // CC: type(0xD0) + DST-REF(srcRef) + SRC-REF(0x0001) + CLASS(0x00), plus echoed TSAPs
+      // LI = number of bytes AFTER the LI byte = type(1) + DST-REF(2) + SRC-REF(2) + CLASS(1) + params
+      const ccBody = Buffer.from([0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
+      const ccParamsBuf = tsapParams.length ? Buffer.concat(tsapParams) : Buffer.alloc(0);
+      const ccLi = ccBody.length + ccParamsBuf.length;
+      const cc = Buffer.concat([Buffer.from([ccLi]), ccBody, ccParamsBuf]);
       this.socket.write(wrapTpkt(cc));
       this.state = 'COTP_CONN';
     } else if (type === 0xf0) { // COTP DT
