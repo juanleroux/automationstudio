@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.204",
+    "subject": "fix: IEC 61850 MMS client encoding and response parsing to match simulator protocol"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.203",
     "subject": "feat: pure Node.js MMS client for IEC 61850 connect/browse/read (no native deps)"
   },

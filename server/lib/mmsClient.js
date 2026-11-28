@@ -10,19 +10,19 @@ function encLen(n) {
 }
 
 function tlv(tag, ...bufs) {
-  const body = Buffer.concat(bufs.map(b => Buffer.isBuffer(b) ? b : Buffer.from(b)));
+  const body = Buffer.concat(bufs.map(b => Buffer.isBuffer(b) ? b : Buffer.from([b])));
   return Buffer.concat([Buffer.from([tag]), encLen(body.length), body]);
 }
 
+// returns { n: length, sz: bytes consumed for length field }
 function readLen(b, off) {
-  if (b[off] < 0x80) return { len: b[off], next: off + 1 };
-  const n = b[off] & 0x7f;
-  let v = 0;
-  for (let i = 0; i < n; i++) v = (v << 8) | b[off + 1 + i];
-  return { len: v, next: off + 1 + n };
+  if (!(b[off] & 0x80)) return { n: b[off], sz: 1 };
+  const c = b[off] & 0x7f; let n = 0;
+  for (let i = 1; i <= c; i++) n = (n << 8) | b[off + i];
+  return { n, sz: 1 + c };
 }
 
-// ─── Protocol framing ────────────────────────────────────────────────────────
+// ─── Protocol constants ───────────────────────────────────────────────────────
 
 const MMS_OID = Buffer.from([0x28, 0xca, 0x22, 0x02, 0x01]);
 
@@ -35,7 +35,8 @@ function wrapCotpDt(payload) {
   return Buffer.concat([Buffer.from([0x02, 0xf0, 0x80]), payload]);
 }
 
-// COTP Connection Request
+// ─── Connection handshake frames ─────────────────────────────────────────────
+
 function buildCotpCR() {
   return wrapTpkt(Buffer.from([
     0x11, 0xe0, 0x00, 0x00, 0x00, 0x01, 0x00,
@@ -45,21 +46,20 @@ function buildCotpCR() {
   ]));
 }
 
-// Session CN + ACSE AARQ + MMS initiateRequestPDU
 function buildMmsConnect() {
   const initDetail = Buffer.concat([
-    Buffer.from([0x81, 0x02, 0x00, 0x01]),                                    // proposedVersionNumber = 1
-    Buffer.from([0x82, 0x04, 0x07, 0x80, 0x00, 0x00]),                        // proposedParameterCBB
-    Buffer.from([0x83, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]), // servicesSupportedCalling
+    Buffer.from([0x81, 0x02, 0x00, 0x01]),                                              // proposedVersionNumber = 1
+    Buffer.from([0x82, 0x04, 0x07, 0x80, 0x00, 0x00]),                                  // proposedParameterCBB
+    Buffer.from([0x83, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),   // servicesSupportedCalling
   ]);
   const mmsIR = tlv(0xa8,
-    Buffer.from([0x81, 0x02, 0x03, 0xe0]),  // proposedMaxServOutstandingCalling = 992
-    Buffer.from([0x82, 0x02, 0x03, 0xe0]),  // proposedMaxServOutstandingCalled = 992
+    Buffer.from([0x81, 0x02, 0x03, 0xe0]),
+    Buffer.from([0x82, 0x02, 0x03, 0xe0]),
     tlv(0xa4, initDetail),
   );
   const aarq = tlv(0x60,
-    tlv(0xa1, Buffer.from([0x06, 0x05]), MMS_OID),                 // application-context-name
-    tlv(0xbe, tlv(0x28, Buffer.from([0x02, 0x01, 0x03]), tlv(0xa0, mmsIR))), // user-info
+    tlv(0xa1, Buffer.from([0x06, 0x05]), MMS_OID),
+    tlv(0xbe, tlv(0x28, Buffer.from([0x02, 0x01, 0x03]), tlv(0xa0, mmsIR))),
   );
   const params = Buffer.concat([
     Buffer.from([0x13, 0x02, 0x00, 0x01]),  // protocol version
@@ -72,7 +72,8 @@ function buildMmsConnect() {
   return wrapTpkt(wrapCotpDt(session));
 }
 
-// Wrap an MMS PDU in Session DT + Presentation
+// ─── MMS request builders ────────────────────────────────────────────────────
+
 function wrapMmsReq(mmsPdu) {
   const pres = tlv(0x61, tlv(0x30,
     Buffer.from([0x02, 0x01, 0x03]),
@@ -84,25 +85,30 @@ function wrapMmsReq(mmsPdu) {
 let _iid = 1;
 function nextId() { const id = _iid++ & 0x7f; return id === 0 ? (_iid = 2, 1) : id; }
 
-// ─── MMS request builders ────────────────────────────────────────────────────
-
 // objectClassVal: 9=domain, 0=namedVariable
+// Tags matched to what mmsSim.js _getNameList parses:
+//   objectClass [a0]: 80 <val>  (0x80 = primitive context tag 0 for INTEGER)
+//   objectScope [a1]: 80=vmdSpecific, 81 <len> <name>=domainSpecific
 function buildGetNameList(objectClassVal, domainName) {
-  const objectClass = Buffer.from([0xa0, 0x02, 0xa0, objectClassVal]);
+  const objectClass = Buffer.from([0xa0, 0x02, 0x80, objectClassVal]);
   let objectScope;
   if (domainName) {
     const dn = Buffer.from(domainName, 'ascii');
-    objectScope = Buffer.concat([Buffer.from([0xa1]), encLen(2 + dn.length), Buffer.from([0xa2]), encLen(dn.length), dn]);
+    objectScope = Buffer.concat([Buffer.from([0xa1]), encLen(2 + dn.length), Buffer.from([0x81]), encLen(dn.length), dn]);
   } else {
-    objectScope = Buffer.from([0xa1, 0x02, 0xa0, 0x00]);
+    objectScope = Buffer.from([0xa1, 0x01, 0x80]);
   }
   const id = nextId();
-  const pdu = tlv(0xa0, Buffer.from([0x02, 0x01, id]), tlv(0xa1, Buffer.concat([objectClass, objectScope])));
+  const content = Buffer.concat([objectClass, objectScope]);
+  const pdu = tlv(0xa0, Buffer.from([0x02, 0x01, id]), tlv(0xa1, content));
   return { pkt: wrapMmsReq(pdu), id };
 }
 
+// Read request matched to what mmsSim.js _read parses:
+//   a4 → a0 → [30 → a0 → a1 → 1a domain 1a item]...  (no extra a1 listOfVariable wrapper)
+//   domain-specific uses a1 (not a2)
 function buildRead(paths) {
-  const vars = paths.map(p => {
+  const vars = Buffer.concat(paths.map(p => {
     const slash = p.indexOf('/');
     if (slash < 0) {
       const nb = Buffer.from(p, 'ascii');
@@ -110,13 +116,13 @@ function buildRead(paths) {
     }
     const db = Buffer.from(p.slice(0, slash), 'ascii');
     const ib = Buffer.from(p.slice(slash + 1), 'ascii');
-    return tlv(0x30, tlv(0xa0, tlv(0xa2,
+    return tlv(0x30, tlv(0xa0, tlv(0xa1,
       Buffer.concat([Buffer.from([0x1a]), encLen(db.length), db]),
       Buffer.concat([Buffer.from([0x1a]), encLen(ib.length), ib]),
     )));
-  });
+  }));
   const id = nextId();
-  const pdu = tlv(0xa0, Buffer.from([0x02, 0x01, id]), tlv(0xa4, tlv(0xa0, tlv(0xa1, ...vars))));
+  const pdu = tlv(0xa0, Buffer.from([0x02, 0x01, id]), tlv(0xa4, tlv(0xa0, vars)));
   return { pkt: wrapMmsReq(pdu), id };
 }
 
@@ -126,76 +132,79 @@ function extractMmsPdu(raw) {
   if (!raw || raw.length < 10) return null;
   let off = 4;                                     // skip TPKT
   if (off >= raw.length) return null;
-  off += (raw[off] & 0xff) + 1;                    // skip COTP (LI + 1)
+  off += (raw[off] & 0xff) + 1;                    // skip COTP LI+1
   if (off + 2 > raw.length) return null;
   if (raw[off] !== 0x01 || raw[off + 1] !== 0x00) return null; // Session DT
   off += 2;
-  if (off >= raw.length || raw[off] !== 0x61) return null;     // Presentation
-  const presT = readLen(raw, off + 1); off = presT.next;
+  if (off >= raw.length || raw[off] !== 0x61) return null;     // Presentation 0x61
+  const { n: pn, sz: psz } = readLen(raw, off + 1); off = off + 1 + psz;
   if (off >= raw.length || raw[off] !== 0x30) return null;
-  const seqT = readLen(raw, off + 1); off = seqT.next;
-  if (raw[off] === 0x02) { const c = readLen(raw, off + 1); off = c.next + c.len; } // skip context-id
+  const { n: sn, sz: ssz } = readLen(raw, off + 1); off = off + 1 + ssz;
+  if (raw[off] === 0x02) { const c = readLen(raw, off + 1); off = off + 1 + c.sz + c.n; } // skip context-id
   if (off >= raw.length || raw[off] !== 0xa0) return null;
-  const a0 = readLen(raw, off + 1);
-  return raw.slice(a0.next, a0.next + a0.len);
+  const { n: an, sz: asz } = readLen(raw, off + 1);
+  return raw.slice(off + 1 + asz, off + 1 + asz + an);
 }
 
+// MMS data type tags as used by mmsSim.js mmsData():
+//   0x83 = boolean, 0x85 = integer, 0x86 = unsigned, 0x8a = float32, 0x9e = visiblestring
 function parseMmsValue(b, off) {
   if (!b || off >= b.length) return null;
   const tag = b[off];
-  const lt = readLen(b, off + 1);
-  const data = b.slice(lt.next, lt.next + lt.len);
+  const { n: len, sz } = readLen(b, off + 1);
+  const data = b.slice(off + 1 + sz, off + 1 + sz + len);
   switch (tag) {
-    case 0x84: return data.length >= 5 ? data.readFloatBE(1) : null;
-    case 0x85: return data.length >= 9 ? data.readDoubleBE(1) : null;
-    case 0x83: { let v = data[0] & 0x80 ? -1 : 0; for (const b of data) v = ((v * 256) + b) | 0; return v; }
-    case 0x86: { let v = 0; for (const b of data) v = v * 256 + b; return v; }
-    case 0x87: return data[0] !== 0x00;
-    case 0x8a: case 0x8c: return data.toString('ascii');
-    case 0xa0: case 0xa1: case 0xa2: return parseMmsValue(data, 0);
+    case 0x83: return data[0] !== 0x00;   // boolean
+    case 0x85: { let v = data[0] & 0x80 ? -1 : 0; for (const byte of data) v = ((v * 256) + byte) | 0; return v; } // integer
+    case 0x86: { let v = 0; for (const byte of data) v = v * 256 + byte; return v; } // unsigned
+    case 0x8a: return data.length >= 5 ? data.readFloatBE(1) : null; // float32 (byte 0 = exponent width)
+    case 0x8b: return data.length >= 9 ? data.readDoubleBE(1) : null; // double
+    case 0x9e: return data.toString('ascii'); // visiblestring
+    case 0x84: return data.length >= 5 ? data.readFloatBE(1) : null; // alt float tag
+    case 0xa0: case 0xa1: case 0xa2: return parseMmsValue(data, 0); // structured
     default: return `0x${data.toString('hex')}`;
   }
 }
 
+// getNameList response from mmsSim.js buildGetNameListResp():
+//   a1 → 02(invokeID) → a1 → a0(listOfIdentifier) → 1a(names)...
 function parseGetNameListResp(mms) {
   if (!mms || mms[0] !== 0xa1) return [];
-  const rT = readLen(mms, 1); let off = rT.next;
-  if (mms[off] === 0x02) { const t = readLen(mms, off + 1); off = t.next + t.len; } // skip invokeID
-  if (mms[off] !== 0xa1) return [];
-  const sT = readLen(mms, off + 1); off = sT.next;  // confirmedServiceResponse
-  if (mms[off] !== 0xa1) return [];
-  const gT = readLen(mms, off + 1); off = gT.next;  // getNameList
-  if (mms[off] !== 0xa0) return [];
-  const lT = readLen(mms, off + 1);
+  const { n, sz } = readLen(mms, 1); let off = 1 + sz;
+  if (mms[off] === 0x02) { const t = readLen(mms, off + 1); off = off + 1 + t.sz + t.n; } // skip invokeID
+  if (off >= mms.length || mms[off] !== 0xa1) return [];
+  const { n: gn, sz: gsz } = readLen(mms, off + 1); off = off + 1 + gsz; // getNameList response
+  if (off >= mms.length || mms[off] !== 0xa0) return [];
+  const { n: ln, sz: lsz } = readLen(mms, off + 1);
   const names = [];
-  let lo = lT.next;
-  const end = lT.next + lT.len;
+  let lo = off + 1 + lsz;
+  const end = lo + ln;
   while (lo < end) {
-    if (mms[lo] === 0x1a) { const st = readLen(mms, lo + 1); names.push(mms.slice(st.next, st.next + st.len).toString('ascii')); lo = st.next + st.len; }
+    if (mms[lo] === 0x1a) { const { n: sn, sz: ssz } = readLen(mms, lo + 1); names.push(mms.slice(lo + 1 + ssz, lo + 1 + ssz + sn).toString('ascii')); lo = lo + 1 + ssz + sn; }
     else lo++;
   }
   return names;
 }
 
+// read response from mmsSim.js buildReadResp():
+//   a1 → 02(invokeID) → a4 → a0(listOfAccessResult) → a0(success)/a1(error)...
 function parseReadResp(mms) {
   if (!mms || mms[0] !== 0xa1) return [];
-  const rT = readLen(mms, 1); let off = rT.next;
-  if (mms[off] === 0x02) { const t = readLen(mms, off + 1); off = t.next + t.len; }
-  if (mms[off] !== 0xa1) return [];
-  const sT = readLen(mms, off + 1); off = sT.next;
-  if (mms[off] !== 0xa4) return [];
-  const readT = readLen(mms, off + 1); off = readT.next;
-  if (mms[off] !== 0xa0) return [];
-  const lT = readLen(mms, off + 1);
+  const { n, sz } = readLen(mms, 1); let off = 1 + sz;
+  if (mms[off] === 0x02) { const t = readLen(mms, off + 1); off = off + 1 + t.sz + t.n; }
+  if (off >= mms.length || mms[off] !== 0xa4) return [];
+  const { n: rn, sz: rsz } = readLen(mms, off + 1); off = off + 1 + rsz;
+  if (off >= mms.length || mms[off] !== 0xa0) return [];
+  const { n: ln, sz: lsz } = readLen(mms, off + 1);
   const results = [];
-  let lo = lT.next;
-  const end = lT.next + lT.len;
+  let lo = off + 1 + lsz;
+  const end = lo + ln;
   while (lo < end) {
     const tag = mms[lo];
-    const t = readLen(mms, lo + 1);
-    if (tag === 0xa0) results.push({ value: parseMmsValue(mms, t.next) });
+    const { n: tn, sz: tsz } = readLen(mms, lo + 1);
+    if (tag === 0xa0) results.push({ value: parseMmsValue(mms, lo + 1 + tsz) }); // success: content = mmsData TLV
     else if (tag === 0xa1) results.push({ error: 'access-error' });
-    lo = t.next + t.len;
+    lo = lo + 1 + tsz + tn;
   }
   return results;
 }
@@ -213,7 +222,7 @@ class MmsClient {
     return new Promise((resolve, reject) => {
       const sock = net.createConnection({ host, port: port || 102 });
       this._sock = sock;
-      let phase = 'cotp'; // cotp → session → done
+      let phase = 'cotp';
 
       const fail = (err) => { sock.destroy(); reject(err); };
       sock.setTimeout(10000);
@@ -231,13 +240,13 @@ class MmsClient {
           this._rbuf = this._rbuf.slice(total);
 
           if (phase === 'cotp') {
-            // Expect COTP CC (0xD0)
+            // Expect COTP CC (type 0xD0)
             if (pkt.length >= 6 && (pkt[5] & 0xf0) === 0xd0) {
               phase = 'session';
               sock.write(buildMmsConnect());
             }
           } else if (phase === 'session') {
-            // Expect Session AC (0x0E) after COTP DT header
+            // Expect Session AC (0x0E) after TPKT(4) + COTP(LI+1)
             const li = pkt[4];
             const sOff = 4 + li + 1;
             if (sOff < pkt.length && pkt[sOff] === 0x0e) {
