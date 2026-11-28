@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.209",
+    "subject": "fix: remove COTP CC TSAP echoing — TSAPs leaked into Session AC SPDU as spurious User Data items"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.208",
     "subject": "fix: COTP CC body started with spurious 0x00 byte causing connection timeout"
   },

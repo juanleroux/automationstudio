@@ -181,24 +181,8 @@ class MmsConn {
     if (type === 0xe0) { // COTP CR
       console.log('[mmsSim] COTP CR received, hex:', cotp.toString('hex'));
       const srcRef = cotp.length >= 6 ? (cotp[4] << 8) | cotp[5] : 1;
-      const li = cotp[0]; // header length indicator (excluding LI byte itself)
-      // Extract TSAP parameters from CR to echo back in CC (required by strict implementations)
-      const tsapParams = [];
-      let pOff = 7; // CR fixed header = LI(1)+Type(1)+DST-REF(2)+SRC-REF(2)+CLASS(1) = 7, params start at byte 7
-      while (pOff < li + 1) {
-        const pCode = cotp[pOff];
-        const pLen = cotp[pOff + 1] || 0;
-        if (pCode === 0xc1 || pCode === 0xc2) { // calling-TSAP(0xC1) or called-TSAP(0xC2)
-          tsapParams.push(cotp.slice(pOff, pOff + 2 + pLen));
-        }
-        pOff += 2 + pLen;
-      }
-      // CC: type(0xD0) + DST-REF(srcRef) + SRC-REF(0x0001) + CLASS(0x00), plus echoed TSAPs
-      // LI = number of bytes AFTER the LI byte = type(1) + DST-REF(2) + SRC-REF(2) + CLASS(1) + params
-      const ccBody = Buffer.from([0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
-      const ccParamsBuf = tsapParams.length ? Buffer.concat(tsapParams) : Buffer.alloc(0);
-      const ccLi = ccBody.length + ccParamsBuf.length;
-      const cc = Buffer.concat([Buffer.from([ccLi]), ccBody, ccParamsBuf]);
+      // CC: minimal class-0 response — LI=6, type=0xD0, DST-REF=srcRef, SRC-REF=0x0001, CLASS=0x00
+      const cc = Buffer.from([0x06, 0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
       this.socket.write(wrapTpkt(cc));
       this.state = 'COTP_CONN';
     } else if (type === 0xf0) { // COTP DT
