@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.207",
+    "subject": "fix: IEC 61850 simulator Session AC SPDU length covers full SPDU including AARE; COTP CC echoes TSAPs; add protocol debug logging"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.206",
     "subject": "fix: IEC 61850 watch list uses node.path (not undefined node.ref) when adding items"
   },

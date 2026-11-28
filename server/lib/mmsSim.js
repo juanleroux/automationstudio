@@ -141,13 +141,13 @@ function buildConnectResp(mmsInitResp) {
     Buffer.from([0x13, 0x02, 0x00, 0x01]), // protocol version = 1
     Buffer.from([0x26, 0x02, 0x00, 0x00]), // session requirements = 0
   ]);
+  // ISO 8327: Session AC SPDU length covers ALL parameter items including user-data PI (0xC1)
+  const c1 = Buffer.concat([Buffer.from([0xc1]), encLen(aare.length), aare]);
+  const spduContent = Buffer.concat([params, c1]);
   return Buffer.concat([
-    Buffer.from([0x0e]),       // Session AC type
-    encLen(params.length),     // params length
-    params,
-    Buffer.from([0xc1]),       // PI=0xC1 session user data
-    encLen(aare.length),
-    aare,
+    Buffer.from([0x0e]),          // Session AC type
+    encLen(spduContent.length),   // length covers params + C1 user-data block
+    spduContent,
   ]);
 }
 
@@ -179,8 +179,25 @@ class MmsConn {
     if (cotp.length < 2) return;
     const type = cotp[1];
     if (type === 0xe0) { // COTP CR
+      console.log('[mmsSim] COTP CR received, hex:', cotp.toString('hex'));
       const srcRef = cotp.length >= 6 ? (cotp[4] << 8) | cotp[5] : 1;
-      const cc = Buffer.from([0x06, 0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
+      const li = cotp[0]; // header length indicator (excluding LI byte itself)
+      // Extract TSAP parameters from CR to echo back in CC (required by strict implementations)
+      const tsapParams = [];
+      let pOff = 7; // CR fixed header = LI(1)+Type(1)+DST-REF(2)+SRC-REF(2)+CLASS(1) = 7, params start at byte 7
+      while (pOff < li + 1) {
+        const pCode = cotp[pOff];
+        const pLen = cotp[pOff + 1] || 0;
+        if (pCode === 0xc1 || pCode === 0xc2) { // calling-TSAP(0xC1) or called-TSAP(0xC2)
+          tsapParams.push(cotp.slice(pOff, pOff + 2 + pLen));
+        }
+        pOff += 2 + pLen;
+      }
+      // CC: DST-REF=srcRef, SRC-REF=0x0001, CLASS=0x00, plus echoed TSAPs
+      const ccFixed = Buffer.from([0x00, 0xd0, (srcRef >> 8) & 0xff, srcRef & 0xff, 0x00, 0x01, 0x00]);
+      const ccParams = tsapParams.length ? Buffer.concat(tsapParams) : Buffer.alloc(0);
+      const ccLi = ccFixed.length + ccParams.length; // LI = bytes after LI byte
+      const cc = Buffer.concat([Buffer.from([ccLi]), ccFixed, ccParams]);
       this.socket.write(wrapTpkt(cc));
       this.state = 'COTP_CONN';
     } else if (type === 0xf0) { // COTP DT
@@ -192,7 +209,9 @@ class MmsConn {
   _handleDt(payload) {
     if (this.state === 'COTP_CONN') {
       // Session CN + ACSE AARQ + MMS Initiate-Request → respond
+      console.log('[mmsSim] COTP DT in COTP_CONN state, payload hex:', payload.toString('hex'));
       const resp = buildConnectResp(buildInitiateResp());
+      console.log('[mmsSim] Sending Session AC+AARE, hex:', resp.toString('hex'));
       this.socket.write(wrapTpkt(wrapCotpDt(resp)));
       this.state = 'CONN';
       return;
