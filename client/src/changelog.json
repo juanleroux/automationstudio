@@ -1,5 +1,11 @@
 [
   {
+    "hash": "pending",
+    "date": "2026-11-28",
+    "version": "v1.2.198",
+    "subject": "feat: split-screen simulation panels on all Connections tabs"
+  },
+  {
     "hash": "d57ad08",
     "date": "2026-11-28",
     "version": "v1.2.197",

@@ -11,6 +11,9 @@ import {
   connectS7, readS7, disconnectS7,
   snmpWalk, snmpGet, snmpSet,
   connectIec61850, browseIec61850, readIec61850, disconnectIec61850,
+  startSimModbus, setSimModbus, stopSimModbus,
+  startSimMqtt, stopSimMqtt,
+  startSimOpcua, setSimOpcua, stopSimOpcua,
 } from '../../api/client';
 
 // ─── Shared ───────────────────────────────────────────────────────────────────
@@ -80,6 +83,42 @@ const fmtVal = (v) => {
   if (typeof v === 'object') return JSON.stringify(v);
   return String(v);
 };
+
+// ─── Split pane ───────────────────────────────────────────────────────────────
+
+function SplitPane({ top, bottom, defaultTopPct = 50 }) {
+  const [topPct, setTopPct] = useState(defaultTopPct);
+  const containerRef = useRef(null);
+  const dragRef = useRef(false);
+
+  const startDrag = useCallback((e) => {
+    e.preventDefault();
+    dragRef.current = true;
+    const onMove = (ev) => {
+      if (!dragRef.current || !containerRef.current) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      setTopPct(Math.min(80, Math.max(20, ((ev.clientY - rect.top) / rect.height) * 100)));
+    };
+    const onUp = () => { dragRef.current = false; window.removeEventListener('mousemove', onMove); };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp, { once: true });
+  }, []);
+
+  return (
+    <div ref={containerRef} style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+      <div style={{ height: `calc(${topPct}% - 2px)`, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        {top}
+      </div>
+      <div onMouseDown={startDrag}
+        style={{ height: 5, background: 'var(--border)', cursor: 'row-resize', flexShrink: 0, userSelect: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ width: 36, height: 2, borderRadius: 1, background: 'var(--text-disabled)' }} />
+      </div>
+      <div style={{ height: `calc(${100 - topPct}% - 3px)`, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        {bottom}
+      </div>
+    </div>
+  );
+}
 
 // ─── OPC UA tab ───────────────────────────────────────────────────────────────
 
@@ -1199,16 +1238,279 @@ function Iec61850Tab() {
   );
 }
 
+// ─── Simulation panels ────────────────────────────────────────────────────────
+
+const MODBUS_REGISTER_TYPES = ['HR', 'IR', 'CO', 'DI'];
+const MODBUS_TYPE_LABEL = { HR: 'Holding Reg', IR: 'Input Reg', CO: 'Coil', DI: 'Discrete In' };
+const OPC_DATA_TYPES = ['Double', 'Float', 'Int32', 'Int16', 'UInt32', 'UInt16', 'Boolean', 'String'];
+
+function SimModbusPanel() {
+  const [port, setPort]   = useState('5020');
+  const [unitId, setUnitId] = useState('1');
+  const [running, setRunning] = useState(false);
+  const [simKey, setSimKey]   = useState(null);
+  const [error, setError]     = useState(null);
+  const [items, setItems] = useState([
+    { id: 1, type: 'HR', addr: '0', name: 'Register 0', value: '0' },
+    { id: 2, type: 'HR', addr: '1', name: 'Register 1', value: '0' },
+  ]);
+  const nextId = useRef(3);
+
+  const toPayload = () => items.map(i => ({ type: i.type, addr: i.addr, value: i.value }));
+
+  const start = async () => {
+    setError(null);
+    try {
+      const r = await startSimModbus({ port, unitId, items: toPayload() });
+      if (r.success) { setRunning(true); setSimKey(r.key); }
+      else setError(r.error);
+    } catch (e) { setError(e.message); }
+  };
+
+  const stop = async () => {
+    if (simKey) { try { await stopSimModbus({ key: simKey }); } catch {} }
+    setRunning(false); setSimKey(null);
+  };
+
+  const sync = async () => {
+    if (!simKey) return;
+    try { await setSimModbus({ key: simKey, items: toPayload() }); }
+    catch (e) { setError(e.message); }
+  };
+
+  const updateItem = (id, field, val) => setItems(prev => prev.map(i => i.id === id ? { ...i, [field]: val } : i));
+  const removeItem = (id) => setItems(prev => prev.filter(i => i.id !== id));
+  const addItem = () => setItems(prev => [...prev, { id: nextId.current++, type: 'HR', addr: String(prev.length), name: '', value: '0' }]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <SectionLabel right={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Port</span>
+          <input className="input" style={{ width: 60 }} value={port} onChange={e => setPort(e.target.value)} disabled={running} />
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Unit</span>
+          <input className="input" style={{ width: 44 }} value={unitId} onChange={e => setUnitId(e.target.value)} disabled={running} />
+          {running && <button className="btn btn-ghost" style={{ fontSize: 11, padding: '2px 8px' }} onClick={sync}>Apply</button>}
+          <button className={`btn ${running ? 'btn-secondary' : 'btn-primary'}`} style={{ padding: '2px 10px', fontSize: 11 }} onClick={running ? stop : start}>
+            {running ? 'Stop' : 'Start Server'}
+          </button>
+          <StatusDot connected={running} connecting={false} />
+          {running && <span style={{ fontSize: 11, color: '#22c55e' }}>:{port}</span>}
+        </div>
+      }>Modbus TCP Simulator</SectionLabel>
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        <table className="data-table" style={{ fontSize: 11 }}>
+          <thead><tr><th>Type</th><th>Address</th><th>Name</th><th>Value</th><th style={{ width: 28 }}></th></tr></thead>
+          <tbody>
+            {items.map(item => (
+              <tr key={item.id}>
+                <td style={{ padding: '2px 6px' }}>
+                  <select className="input" style={{ fontSize: 11, width: '100%' }} value={item.type} onChange={e => updateItem(item.id, 'type', e.target.value)}>
+                    {MODBUS_REGISTER_TYPES.map(t => <option key={t} value={t}>{MODBUS_TYPE_LABEL[t]}</option>)}
+                  </select>
+                </td>
+                <td><input className="input" style={{ width: 56 }} value={item.addr} onChange={e => updateItem(item.id, 'addr', e.target.value)} /></td>
+                <td><input className="input" style={{ width: '100%' }} placeholder="Label" value={item.name} onChange={e => updateItem(item.id, 'name', e.target.value)} /></td>
+                <td><input className="input" style={{ width: 80 }} value={item.value} onChange={e => updateItem(item.id, 'value', e.target.value)} /></td>
+                <td><IconBtn icon={Trash2} onClick={() => removeItem(item.id)} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ padding: '4px 14px' }}>
+          <button className="btn btn-ghost" style={{ fontSize: 11 }} onClick={addItem}>
+            <Plus size={12} style={{ display: 'inline', marginRight: 4 }} />Add Item
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SimMqttPanel() {
+  const [brokerUrl, setBrokerUrl] = useState('mqtt://host.docker.internal:1883');
+  const [running, setRunning]     = useState(false);
+  const [simKey, setSimKey]       = useState(null);
+  const [error, setError]         = useState(null);
+  const [jobs, setJobs] = useState([
+    { id: 1, topic: 'sim/value1', payload: '0', intervalMs: '1000', qos: '0' },
+  ]);
+  const nextId = useRef(2);
+
+  const start = async () => {
+    setError(null);
+    try {
+      const r = await startSimMqtt({
+        brokerUrl,
+        jobs: jobs.map(j => ({ topic: j.topic, payload: j.payload, intervalMs: parseInt(j.intervalMs), qos: parseInt(j.qos) })),
+      });
+      if (r.success) { setRunning(true); setSimKey(r.key); }
+      else setError(r.error);
+    } catch (e) { setError(e.message); }
+  };
+
+  const stop = async () => {
+    if (simKey) { try { await stopSimMqtt({ key: simKey }); } catch {} }
+    setRunning(false); setSimKey(null);
+  };
+
+  const updateJob = (id, field, val) => setJobs(prev => prev.map(j => j.id === id ? { ...j, [field]: val } : j));
+  const removeJob = (id) => setJobs(prev => prev.filter(j => j.id !== id));
+  const addJob = () => setJobs(prev => [...prev, { id: nextId.current++, topic: 'sim/value', payload: '0', intervalMs: '1000', qos: '0' }]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <SectionLabel right={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input className="input" style={{ width: 220 }} placeholder="mqtt://host:1883" value={brokerUrl} onChange={e => setBrokerUrl(e.target.value)} disabled={running} />
+          <button className={`btn ${running ? 'btn-secondary' : 'btn-primary'}`} style={{ padding: '2px 10px', fontSize: 11 }} onClick={running ? stop : start}>
+            {running ? 'Stop' : 'Start Publisher'}
+          </button>
+          <StatusDot connected={running} connecting={false} />
+          {running && <span style={{ fontSize: 11, color: '#22c55e' }}>{jobs.length} job(s) running</span>}
+        </div>
+      }>MQTT Publisher Simulator</SectionLabel>
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        <table className="data-table" style={{ fontSize: 11 }}>
+          <thead><tr><th>Topic</th><th>Payload</th><th>Interval (ms)</th><th>QoS</th><th style={{ width: 28 }}></th></tr></thead>
+          <tbody>
+            {jobs.map(job => (
+              <tr key={job.id}>
+                <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={job.topic} onChange={e => updateJob(job.id, 'topic', e.target.value)} disabled={running} /></td>
+                <td><input className="input" style={{ width: '100%' }} value={job.payload} onChange={e => updateJob(job.id, 'payload', e.target.value)} /></td>
+                <td><input className="input" style={{ width: 72 }} value={job.intervalMs} onChange={e => updateJob(job.id, 'intervalMs', e.target.value)} disabled={running} /></td>
+                <td>
+                  <select className="input" style={{ width: 52 }} value={job.qos} onChange={e => updateJob(job.id, 'qos', e.target.value)} disabled={running}>
+                    <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+                  </select>
+                </td>
+                <td><IconBtn icon={Trash2} onClick={() => removeJob(job.id)} disabled={running} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ padding: '4px 14px' }}>
+          <button className="btn btn-ghost" style={{ fontSize: 11 }} onClick={addJob} disabled={running}>
+            <Plus size={12} style={{ display: 'inline', marginRight: 4 }} />Add Job
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SimOpcPanel() {
+  const [port, setPort]       = useState('4841');
+  const [running, setRunning] = useState(false);
+  const [simKey, setSimKey]   = useState(null);
+  const [endpoint, setEndpoint] = useState('');
+  const [error, setError]     = useState(null);
+  const [vars, setVars] = useState([
+    { id: 1, nodeId: 'Temperature', name: 'Temperature', dataType: 'Double', value: '25.0', updateMs: '0' },
+    { id: 2, nodeId: 'Pressure',    name: 'Pressure',    dataType: 'Double', value: '1.013', updateMs: '0' },
+  ]);
+  const nextId = useRef(3);
+
+  const start = async () => {
+    setError(null);
+    try {
+      const r = await startSimOpcua({
+        port,
+        variables: vars.map(v => ({ nodeId: v.nodeId, name: v.name, dataType: v.dataType, value: Number(v.value) || 0, updateMs: parseInt(v.updateMs) || 0 })),
+      });
+      if (r.success) { setRunning(true); setSimKey(r.key); setEndpoint(r.endpoint || ''); }
+      else setError(r.error);
+    } catch (e) { setError(e.message); }
+  };
+
+  const stop = async () => {
+    if (simKey) { try { await stopSimOpcua({ key: simKey }); } catch {} }
+    setRunning(false); setSimKey(null); setEndpoint('');
+  };
+
+  const updateVar = async (id, field, val) => {
+    setVars(prev => prev.map(v => v.id === id ? { ...v, [field]: val } : v));
+    if (running && simKey && field === 'value') {
+      const v = vars.find(x => x.id === id);
+      if (v) try { await setSimOpcua({ key: simKey, nodeId: v.nodeId, value: Number(val) || 0 }); } catch {}
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <SectionLabel right={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Port</span>
+          <input className="input" style={{ width: 60 }} value={port} onChange={e => setPort(e.target.value)} disabled={running} />
+          <button className={`btn ${running ? 'btn-secondary' : 'btn-primary'}`} style={{ padding: '2px 10px', fontSize: 11 }} onClick={running ? stop : start}>
+            {running ? 'Stop' : 'Start Server'}
+          </button>
+          <StatusDot connected={running} connecting={false} />
+          {endpoint && <span style={{ fontSize: 10, fontFamily: 'monospace', color: '#22c55e' }}>{endpoint}</span>}
+        </div>
+      }>OPC UA Simulator</SectionLabel>
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        <table className="data-table" style={{ fontSize: 11 }}>
+          <thead><tr><th>NodeId (s=…)</th><th>Name</th><th>Type</th><th>Value</th><th>Update (ms)</th><th style={{ width: 28 }}></th></tr></thead>
+          <tbody>
+            {vars.map(v => (
+              <tr key={v.id}>
+                <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={v.nodeId} onChange={e => updateVar(v.id, 'nodeId', e.target.value)} disabled={running} /></td>
+                <td><input className="input" style={{ width: '100%' }} value={v.name} onChange={e => updateVar(v.id, 'name', e.target.value)} disabled={running} /></td>
+                <td>
+                  <select className="input" style={{ fontSize: 11, width: '100%' }} value={v.dataType} onChange={e => updateVar(v.id, 'dataType', e.target.value)} disabled={running}>
+                    {OPC_DATA_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </td>
+                <td><input className="input" style={{ width: 80 }} value={v.value} onChange={e => updateVar(v.id, 'value', e.target.value)} /></td>
+                <td><input className="input" style={{ width: 70 }} placeholder="0 = off" value={v.updateMs} onChange={e => updateVar(v.id, 'updateMs', e.target.value)} disabled={running} /></td>
+                <td><IconBtn icon={Trash2} onClick={() => setVars(prev => prev.filter(x => x.id !== v.id))} disabled={running} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ padding: '4px 14px' }}>
+          <button className="btn btn-ghost" style={{ fontSize: 11 }} onClick={() => setVars(prev => [...prev, { id: nextId.current++, nodeId: `Var${nextId.current}`, name: `Variable ${nextId.current}`, dataType: 'Double', value: '0', updateMs: '0' }])} disabled={running}>
+            <Plus size={12} style={{ display: 'inline', marginRight: 4 }} />Add Variable
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SimPlaceholderPanel({ protocol }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <SectionLabel>{protocol} Simulator</SectionLabel>
+      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-disabled)', fontSize: 13 }}>
+        {protocol} simulation coming soon
+      </div>
+    </div>
+  );
+}
+
+function OpcTabSplit()      { return <SplitPane top={<OpcTab />}      bottom={<SimOpcPanel />}                                   />; }
+function MqttTabSplit()     { return <SplitPane top={<MqttTab />}     bottom={<SimMqttPanel />}                                  />; }
+function ModbusTabSplit()   { return <SplitPane top={<ModbusTab />}   bottom={<SimModbusPanel />}                               />; }
+function EnipTabSplit()     { return <SplitPane top={<EnipTab />}     bottom={<SimPlaceholderPanel protocol="EtherNet/IP" />}   />; }
+function ProfinetTabSplit() { return <SplitPane top={<ProfinetTab />} bottom={<SimPlaceholderPanel protocol="PROFINET / S7" />} />; }
+function SnmpTabSplit()     { return <SplitPane top={<SnmpTab />}     bottom={<SimPlaceholderPanel protocol="SNMP" />}          />; }
+function Iec61850TabSplit() { return <SplitPane top={<Iec61850Tab />} bottom={<SimPlaceholderPanel protocol="IEC 61850" />}     />; }
+
 // ─── Main view ────────────────────────────────────────────────────────────────
 
 const TABS = [
-  { id: 'opc',      label: 'OPC UA',      component: OpcTab      },
-  { id: 'mqtt',     label: 'MQTT',         component: MqttTab     },
-  { id: 'modbus',   label: 'Modbus TCP',   component: ModbusTab   },
-  { id: 'enip',     label: 'EtherNet/IP',  component: EnipTab     },
-  { id: 'profinet', label: 'PROFINET',     component: ProfinetTab  },
-  { id: 'snmp',     label: 'SNMP',         component: SnmpTab      },
-  { id: 'iec61850', label: 'IEC 61850',    component: Iec61850Tab  },
+  { id: 'opc',      label: 'OPC UA',      component: OpcTabSplit      },
+  { id: 'mqtt',     label: 'MQTT',         component: MqttTabSplit     },
+  { id: 'modbus',   label: 'Modbus TCP',   component: ModbusTabSplit   },
+  { id: 'enip',     label: 'EtherNet/IP',  component: EnipTabSplit     },
+  { id: 'profinet', label: 'PROFINET',     component: ProfinetTabSplit },
+  { id: 'snmp',     label: 'SNMP',         component: SnmpTabSplit     },
+  { id: 'iec61850', label: 'IEC 61850',    component: Iec61850TabSplit },
 ];
 
 export default function CommTestView() {

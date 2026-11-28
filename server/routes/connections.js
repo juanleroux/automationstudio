@@ -797,4 +797,205 @@ router.post('/ping', (req, res) => {
   sock.connect(Number(port), host);
 });
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Simulation servers — run local protocol servers for testing
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const simStore = new Map();
+
+// ── Modbus TCP Simulation ─────────────────────────────────────────────────────
+
+function applyModbusItems(table, items) {
+  table.HR = {}; table.IR = {}; table.CO = {}; table.DI = {};
+  for (const it of (items || [])) {
+    const t = (it.type || 'HR').toUpperCase();
+    if (t in table) table[t][parseInt(it.addr) || 0] = Number(it.value) || 0;
+  }
+}
+
+router.post('/sim/modbus/start', (req, res) => {
+  const { port = 5020, unitId = 1, items = [] } = req.body;
+  let modbus;
+  try { modbus = require('modbus-serial'); }
+  catch { return res.status(500).json({ error: 'modbus-serial not available' }); }
+
+  const key = `sim:modbus:${port}`;
+  if (simStore.has(key)) {
+    const sim = simStore.get(key);
+    applyModbusItems(sim.table, items);
+    return res.json({ success: true, running: true, key });
+  }
+
+  const table = { HR: {}, IR: {}, CO: {}, DI: {} };
+  applyModbusItems(table, items);
+
+  const vector = {
+    getHoldingRegister: (addr) => table.HR[addr] ?? 0,
+    getInputRegister:   (addr) => table.IR[addr] ?? 0,
+    getCoil:            (addr) => !!(table.CO[addr]),
+    getDiscreteInput:   (addr) => !!(table.DI[addr]),
+    setRegister: (addr, value) => { table.HR[addr] = value; },
+    setCoil:     (addr, value) => { table.CO[addr] = value ? 1 : 0; },
+  };
+
+  try {
+    const server = new modbus.ServerTCP(vector, {
+      host: '0.0.0.0', port: parseInt(port), debug: false, unitID: parseInt(unitId),
+    });
+    simStore.set(key, { type: 'modbus', server, table, port: parseInt(port) });
+    res.json({ success: true, running: true, key });
+  } catch (err) {
+    res.json({ success: false, error: err.message });
+  }
+});
+
+router.post('/sim/modbus/set', (req, res) => {
+  const { key, items } = req.body;
+  const sim = simStore.get(key);
+  if (!sim || sim.type !== 'modbus') return res.status(404).json({ error: 'Simulation not found' });
+  applyModbusItems(sim.table, items || []);
+  res.json({ success: true });
+});
+
+router.post('/sim/modbus/stop', (req, res) => {
+  const { key } = req.body;
+  const sim = simStore.get(key);
+  if (sim) { try { sim.server.close(); } catch {}; simStore.delete(key); }
+  res.json({ success: true });
+});
+
+// ── MQTT Publisher Simulation ─────────────────────────────────────────────────
+
+router.post('/sim/mqtt/start', async (req, res) => {
+  const { brokerUrl, jobs = [] } = req.body;
+  if (!brokerUrl) return res.status(400).json({ error: 'Broker URL required' });
+
+  let mqttLib;
+  try { mqttLib = require('mqtt'); }
+  catch { return res.status(500).json({ error: 'mqtt not available' }); }
+
+  const key = `sim:mqtt:${brokerUrl}`;
+  if (simStore.has(key)) {
+    const old = simStore.get(key);
+    old.timers.forEach(t => clearInterval(t));
+    try { old.client.end(true); } catch {}
+    simStore.delete(key);
+  }
+
+  try {
+    const client = mqttLib.connect(brokerUrl);
+    await new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('Connection timed out')), 6000);
+      client.once('connect', () => { clearTimeout(t); resolve(); });
+      client.once('error',   (e) => { clearTimeout(t); reject(new Error(e.message)); });
+    });
+
+    const timers = jobs
+      .filter(j => j.topic && parseInt(j.intervalMs) > 0)
+      .map(j => setInterval(
+        () => client.publish(j.topic, String(j.payload ?? ''), { qos: parseInt(j.qos) || 0 }),
+        parseInt(j.intervalMs)
+      ));
+
+    simStore.set(key, { type: 'mqtt_sim', client, timers, brokerUrl });
+    res.json({ success: true, key, jobCount: timers.length });
+  } catch (err) {
+    res.json({ success: false, error: err.message });
+  }
+});
+
+router.post('/sim/mqtt/stop', (req, res) => {
+  const { key } = req.body;
+  const sim = simStore.get(key);
+  if (sim) {
+    sim.timers?.forEach(t => clearInterval(t));
+    try { sim.client?.end(true); } catch {}
+    simStore.delete(key);
+  }
+  res.json({ success: true });
+});
+
+// ── OPC UA Server Simulation ──────────────────────────────────────────────────
+
+router.post('/sim/opcua/start', async (req, res) => {
+  const { port = 4841, variables = [] } = req.body;
+  let opcua;
+  try { opcua = require('node-opcua'); }
+  catch { return res.status(500).json({ error: 'node-opcua not available' }); }
+
+  const key = `sim:opcua:${port}`;
+  if (simStore.has(key)) {
+    const sim = simStore.get(key);
+    for (const v of variables) {
+      if (v.nodeId in sim.values) sim.values[v.nodeId] = v.value ?? sim.values[v.nodeId];
+    }
+    return res.json({ success: true, key, endpoint: sim.endpoint });
+  }
+
+  try {
+    const server = new opcua.OPCUAServer({ port: parseInt(port), resourcePath: '/UA/Sim' });
+    await server.initialize();
+
+    const addressSpace = server.engine.addressSpace;
+    const namespace    = addressSpace.getOwnNamespace();
+    const simObj = namespace.addObject({
+      organizedBy: addressSpace.rootFolder.objects,
+      browseName: 'SimVariables',
+    });
+
+    const values = {};
+    const timers = [];
+
+    for (const v of variables) {
+      const dtName = v.dataType || 'Double';
+      const dt     = opcua.DataType[dtName] ?? opcua.DataType.Double;
+      values[v.nodeId] = v.value ?? 0;
+
+      namespace.addVariable({
+        componentOf: simObj,
+        browseName:  v.name || v.nodeId,
+        nodeId:      `s=${v.nodeId}`,
+        dataType:    dtName,
+        value: {
+          get: () => new opcua.Variant({ dataType: dt, value: values[v.nodeId] }),
+          set: (variant) => { values[v.nodeId] = variant.value; return opcua.StatusCodes.Good; },
+        },
+      });
+
+      if (parseInt(v.updateMs) > 0) {
+        const range = v.range ?? 1;
+        timers.push(setInterval(() => {
+          values[v.nodeId] = (Number(values[v.nodeId]) || 0) + (Math.random() - 0.5) * range * 0.1;
+        }, parseInt(v.updateMs)));
+      }
+    }
+
+    await server.start();
+    const endpoint = `opc.tcp://localhost:${port}/UA/Sim`;
+    simStore.set(key, { type: 'opcua', server, values, timers, endpoint });
+    res.json({ success: true, key, endpoint });
+  } catch (err) {
+    res.json({ success: false, error: err.message });
+  }
+});
+
+router.post('/sim/opcua/set', (req, res) => {
+  const { key, nodeId, value } = req.body;
+  const sim = simStore.get(key);
+  if (!sim || sim.type !== 'opcua') return res.status(404).json({ error: 'Simulation not found' });
+  sim.values[nodeId] = value;
+  res.json({ success: true });
+});
+
+router.post('/sim/opcua/stop', async (req, res) => {
+  const { key } = req.body;
+  const sim = simStore.get(key);
+  if (sim) {
+    sim.timers?.forEach(t => clearInterval(t));
+    try { await sim.server.shutdown(0); } catch {}
+    simStore.delete(key);
+  }
+  res.json({ success: true });
+});
+
 module.exports = router;

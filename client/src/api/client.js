@@ -63,7 +63,18 @@ export const browseIec61850     = (d) => api.post('/connections/iec61850/browse'
 export const readIec61850       = (d) => api.post('/connections/iec61850/read',       d).then(r => r.data);
 export const disconnectIec61850 = (d) => api.post('/connections/iec61850/disconnect', d).then(r => r.data);
 
-export const pingNode         = (d) => api.post('/connections/ping',              d).then(r => r.data);
+export const pingNode           = (d) => api.post('/connections/ping',                d).then(r => r.data);
+
+export const startSimModbus   = (d) => api.post('/connections/sim/modbus/start',   d).then(r => r.data);
+export const setSimModbus     = (d) => api.post('/connections/sim/modbus/set',     d).then(r => r.data);
+export const stopSimModbus    = (d) => api.post('/connections/sim/modbus/stop',    d).then(r => r.data);
+
+export const startSimMqtt     = (d) => api.post('/connections/sim/mqtt/start',     d).then(r => r.data);
+export const stopSimMqtt      = (d) => api.post('/connections/sim/mqtt/stop',      d).then(r => r.data);
+
+export const startSimOpcua    = (d) => api.post('/connections/sim/opcua/start',    d).then(r => r.data);
+export const setSimOpcua      = (d) => api.post('/connections/sim/opcua/set',      d).then(r => r.data);
+export const stopSimOpcua     = (d) => api.post('/connections/sim/opcua/stop',     d).then(r => r.data);
 
 export const snmpWalk         = (d) => api.post('/connections/snmp/walk',         d).then(r => r.data);
 export const snmpGet          = (d) => api.post('/connections/snmp/get',          d).then(r => r.data);
