@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.202",
+    "subject": "fix: normalize Modbus 5-digit register addresses (4xxxx/3xxxx/1xxxx) to 0-based offsets in simulator"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.201",
     "subject": "feat: IEC 61850 MMS simulator with configurable data objects and signal generator"
   },

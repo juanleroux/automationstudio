@@ -806,11 +806,19 @@ const simStore = new Map();
 
 // ── Modbus TCP Simulation ─────────────────────────────────────────────────────
 
+function normalizeModbusAddr(type, rawAddr) {
+  const addr = parseInt(rawAddr) || 0;
+  if (type === 'HR' && addr >= 40001) return addr - 40001;
+  if (type === 'IR' && addr >= 30001) return addr - 30001;
+  if (type === 'DI' && addr >= 10001) return addr - 10001;
+  return addr;
+}
+
 function applyModbusItems(table, items) {
   table.HR = {}; table.IR = {}; table.CO = {}; table.DI = {};
   for (const it of (items || [])) {
     const t = (it.type || 'HR').toUpperCase();
-    if (t in table) table[t][parseInt(it.addr) || 0] = Number(it.value) || 0;
+    if (t in table) table[t][normalizeModbusAddr(t, it.addr)] = Number(it.value) || 0;
   }
 }
 
