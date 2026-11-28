@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.200",
+    "subject": "feat: signal generator dialog on sim items; explain unavailable protocol sims"
+  },
+  {
+    "hash": "efe733d",
+    "date": "2026-11-28",
     "version": "v1.2.199",
     "subject": "fix: Modbus sim async bind error handling; show localhost connect hint"
   },

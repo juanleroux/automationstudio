@@ -70,6 +70,7 @@ export const setSimModbus     = (d) => api.post('/connections/sim/modbus/set',  
 export const stopSimModbus    = (d) => api.post('/connections/sim/modbus/stop',    d).then(r => r.data);
 
 export const startSimMqtt     = (d) => api.post('/connections/sim/mqtt/start',     d).then(r => r.data);
+export const setSimMqtt       = (d) => api.post('/connections/sim/mqtt/set',       d).then(r => r.data);
 export const stopSimMqtt      = (d) => api.post('/connections/sim/mqtt/stop',      d).then(r => r.data);
 
 export const startSimOpcua    = (d) => api.post('/connections/sim/opcua/start',    d).then(r => r.data);

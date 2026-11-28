@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   CheckCircle, XCircle, Loader, ChevronRight, ChevronDown,
-  Plus, Trash2, RefreshCw, Circle,
+  Plus, Trash2, RefreshCw, Circle, MoreHorizontal,
 } from 'lucide-react';
 import {
   connectOpc, browseOpc, readOpc, disconnectOpc,
@@ -12,7 +12,7 @@ import {
   snmpWalk, snmpGet, snmpSet,
   connectIec61850, browseIec61850, readIec61850, disconnectIec61850,
   startSimModbus, setSimModbus, stopSimModbus,
-  startSimMqtt, stopSimMqtt,
+  startSimMqtt, setSimMqtt, stopSimMqtt,
   startSimOpcua, setSimOpcua, stopSimOpcua,
 } from '../../api/client';
 
@@ -1244,6 +1244,122 @@ const MODBUS_REGISTER_TYPES = ['HR', 'IR', 'CO', 'DI'];
 const MODBUS_TYPE_LABEL = { HR: 'Holding Reg', IR: 'Input Reg', CO: 'Coil', DI: 'Discrete In' };
 const OPC_DATA_TYPES = ['Double', 'Float', 'Int32', 'Int16', 'UInt32', 'UInt16', 'Boolean', 'String'];
 
+// ── Signal generator ──────────────────────────────────────────────────────────
+
+function useSignalGen(onValueChange) {
+  const timers = useRef(new Map());
+  const [activeIds, setActiveIds] = useState(new Set());
+
+  const stop = useCallback((id) => {
+    const t = timers.current.get(id);
+    if (t != null) { clearInterval(t); timers.current.delete(id); }
+    setActiveIds(prev => { const s = new Set(prev); s.delete(id); return s; });
+  }, []);
+
+  const start = useCallback((id, cfg) => {
+    const existing = timers.current.get(id);
+    if (existing != null) clearInterval(existing);
+    let cur = cfg.ramp.from;
+    let dir = 1;
+    const tick = () => {
+      let next;
+      if (cfg.mode === 'random') {
+        const f = Math.pow(10, cfg.random.decimals);
+        next = Math.round((cfg.random.min + Math.random() * (cfg.random.max - cfg.random.min)) * f) / f;
+      } else {
+        next = cur + cfg.ramp.step * dir;
+        if (dir > 0 && next >= cfg.ramp.to) {
+          next = cfg.ramp.to;
+          if (cfg.ramp.loop) dir = -1; else { stop(id); return; }
+        } else if (dir < 0 && next <= cfg.ramp.from) {
+          next = cfg.ramp.from; dir = 1;
+        }
+        cur = next;
+      }
+      onValueChange(id, String(next));
+    };
+    const t = setInterval(tick, cfg.intervalMs);
+    timers.current.set(id, t);
+    setActiveIds(prev => new Set([...prev, id]));
+  }, [onValueChange, stop]);
+
+  const stopAll = useCallback(() => {
+    timers.current.forEach(t => clearInterval(t));
+    timers.current.clear();
+    setActiveIds(new Set());
+  }, []);
+
+  return { start, stop, stopAll, activeIds };
+}
+
+function SignalGenDialog({ currentValue, onStart, onClose }) {
+  const [mode, setMode]         = useState('random');
+  const [from, setFrom]         = useState(String(parseFloat(currentValue) || 0));
+  const [to, setTo]             = useState('100');
+  const [step, setStep]         = useState('1');
+  const [loop, setLoop]         = useState(true);
+  const [min, setMin]           = useState('0');
+  const [max, setMax]           = useState('100');
+  const [decimals, setDecimals] = useState('2');
+  const [ms, setMs]             = useState('500');
+
+  const handleStart = () => {
+    onStart({
+      mode,
+      ramp:   { from: parseFloat(from)||0, to: parseFloat(to)||100, step: parseFloat(step)||1, loop },
+      random: { min: parseFloat(min)||0, max: parseFloat(max)||100, decimals: parseInt(decimals)||2 },
+      intervalMs: parseInt(ms)||500,
+    });
+  };
+
+  const Row = ({ label, children }) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 7 }}>
+      <span style={{ width: 68, fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>{label}</span>
+      {children}
+    </div>
+  );
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onMouseDown={onClose}>
+      <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 8, padding: '16px 20px 14px', width: 290, boxShadow: '0 12px 40px rgba(0,0,0,0.6)' }} onMouseDown={e => e.stopPropagation()}>
+        <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 12 }}>Signal Generator</div>
+        <div style={{ display: 'flex', gap: 3, background: 'var(--bg)', borderRadius: 6, padding: 2, marginBottom: 12 }}>
+          {['random', 'ramp'].map(m => (
+            <button key={m} onClick={() => setMode(m)} style={{
+              flex: 1, fontSize: 11, padding: '3px 0', borderRadius: 4, border: 'none', cursor: 'pointer',
+              background: mode === m ? 'var(--accent)' : 'transparent',
+              color: mode === m ? 'white' : 'var(--text-muted)',
+            }}>
+              {m === 'random' ? 'Random' : 'Ramp'}
+            </button>
+          ))}
+        </div>
+        <Row label="Interval (ms)"><input className="input" style={{ width: '100%' }} value={ms} onChange={e => setMs(e.target.value)} /></Row>
+        {mode === 'random' && <>
+          <Row label="Min"><input className="input" style={{ width: '100%' }} value={min} onChange={e => setMin(e.target.value)} /></Row>
+          <Row label="Max"><input className="input" style={{ width: '100%' }} value={max} onChange={e => setMax(e.target.value)} /></Row>
+          <Row label="Decimals"><input className="input" style={{ width: 56 }} value={decimals} onChange={e => setDecimals(e.target.value)} /></Row>
+        </>}
+        {mode === 'ramp' && <>
+          <Row label="From"><input className="input" style={{ width: '100%' }} value={from} onChange={e => setFrom(e.target.value)} /></Row>
+          <Row label="To"><input className="input" style={{ width: '100%' }} value={to} onChange={e => setTo(e.target.value)} /></Row>
+          <Row label="Step / tick"><input className="input" style={{ width: '100%' }} value={step} onChange={e => setStep(e.target.value)} /></Row>
+          <Row label="">
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, cursor: 'pointer' }}>
+              <input type="checkbox" checked={loop} onChange={e => setLoop(e.target.checked)} />
+              Reverse at limits (ping-pong)
+            </label>
+          </Row>
+        </>}
+        <div style={{ display: 'flex', gap: 8, marginTop: 12, justifyContent: 'flex-end' }}>
+          <button className="btn btn-ghost" style={{ fontSize: 11 }} onClick={onClose}>Cancel</button>
+          <button className="btn btn-primary" style={{ fontSize: 11 }} onClick={handleStart}>Start</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SimModbusPanel() {
   const [port, setPort]   = useState('5020');
   const [unitId, setUnitId] = useState('1');
@@ -1251,11 +1367,25 @@ function SimModbusPanel() {
   const [simKey, setSimKey]   = useState(null);
   const [hint, setHint]       = useState(null);
   const [error, setError]     = useState(null);
+  const [genDialog, setGenDialog] = useState(null);
   const [items, setItems] = useState([
     { id: 1, type: 'HR', addr: '0', name: 'Register 0', value: '0' },
     { id: 2, type: 'HR', addr: '1', name: 'Register 1', value: '0' },
   ]);
-  const nextId = useRef(3);
+  const nextId   = useRef(3);
+  const simKeyRef = useRef(null);
+  useEffect(() => { simKeyRef.current = simKey; }, [simKey]);
+
+  const onValueChange = useCallback((id, val) => {
+    setItems(prev => {
+      const next = prev.map(i => i.id === id ? { ...i, value: val } : i);
+      if (simKeyRef.current)
+        setSimModbus({ key: simKeyRef.current, items: next.map(i => ({ type: i.type, addr: i.addr, value: i.value })) }).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const { start: startGen, stop: stopGen, stopAll, activeIds: activeGens } = useSignalGen(onValueChange);
 
   const toPayload = () => items.map(i => ({ type: i.type, addr: i.addr, value: i.value }));
 
@@ -1269,6 +1399,7 @@ function SimModbusPanel() {
   };
 
   const stop = async () => {
+    stopAll();
     if (simKey) { try { await stopSimModbus({ key: simKey }); } catch {} }
     setRunning(false); setSimKey(null); setHint(null);
   };
@@ -1280,11 +1411,12 @@ function SimModbusPanel() {
   };
 
   const updateItem = (id, field, val) => setItems(prev => prev.map(i => i.id === id ? { ...i, [field]: val } : i));
-  const removeItem = (id) => setItems(prev => prev.filter(i => i.id !== id));
+  const removeItem = (id) => { stopGen(id); setItems(prev => prev.filter(i => i.id !== id)); };
   const addItem = () => setItems(prev => [...prev, { id: nextId.current++, type: 'HR', addr: String(prev.length), name: '', value: '0' }]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {genDialog && <SignalGenDialog currentValue={genDialog.value} onStart={cfg => { startGen(genDialog.id, cfg); setGenDialog(null); }} onClose={() => setGenDialog(null)} />}
       <SectionLabel right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Port</span>
@@ -1302,21 +1434,28 @@ function SimModbusPanel() {
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <table className="data-table" style={{ fontSize: 11 }}>
-          <thead><tr><th>Type</th><th>Address</th><th>Name</th><th>Value</th><th style={{ width: 28 }}></th></tr></thead>
+          <thead><tr><th>Type</th><th>Address</th><th>Name</th><th>Value</th><th style={{ width: 28 }}></th><th style={{ width: 28 }}></th></tr></thead>
           <tbody>
-            {items.map(item => (
-              <tr key={item.id}>
-                <td style={{ padding: '2px 6px' }}>
-                  <select className="input" style={{ fontSize: 11, width: '100%' }} value={item.type} onChange={e => updateItem(item.id, 'type', e.target.value)}>
-                    {MODBUS_REGISTER_TYPES.map(t => <option key={t} value={t}>{MODBUS_TYPE_LABEL[t]}</option>)}
-                  </select>
-                </td>
-                <td><input className="input" style={{ width: 56 }} value={item.addr} onChange={e => updateItem(item.id, 'addr', e.target.value)} /></td>
-                <td><input className="input" style={{ width: '100%' }} placeholder="Label" value={item.name} onChange={e => updateItem(item.id, 'name', e.target.value)} /></td>
-                <td><input className="input" style={{ width: 80 }} value={item.value} onChange={e => updateItem(item.id, 'value', e.target.value)} /></td>
-                <td><IconBtn icon={Trash2} onClick={() => removeItem(item.id)} /></td>
-              </tr>
-            ))}
+            {items.map(item => {
+              const genActive = activeGens.has(item.id);
+              return (
+                <tr key={item.id} style={{ background: genActive ? 'rgba(234,179,8,0.05)' : undefined }}>
+                  <td style={{ padding: '2px 6px' }}>
+                    <select className="input" style={{ fontSize: 11, width: '100%' }} value={item.type} onChange={e => updateItem(item.id, 'type', e.target.value)}>
+                      {MODBUS_REGISTER_TYPES.map(t => <option key={t} value={t}>{MODBUS_TYPE_LABEL[t]}</option>)}
+                    </select>
+                  </td>
+                  <td><input className="input" style={{ width: 56 }} value={item.addr} onChange={e => updateItem(item.id, 'addr', e.target.value)} /></td>
+                  <td><input className="input" style={{ width: '100%' }} placeholder="Label" value={item.name} onChange={e => updateItem(item.id, 'name', e.target.value)} /></td>
+                  <td><input className="input" style={{ width: 80, color: genActive ? '#eab308' : undefined }} value={item.value} onChange={e => { stopGen(item.id); updateItem(item.id, 'value', e.target.value); }} /></td>
+                  <td>
+                    <IconBtn icon={MoreHorizontal} title={genActive ? 'Reconfigure signal' : 'Signal generator'} style={{ color: genActive ? '#eab308' : undefined }}
+                      onClick={() => { stopGen(item.id); setGenDialog({ id: item.id, value: item.value }); }} />
+                  </td>
+                  <td><IconBtn icon={Trash2} onClick={() => removeItem(item.id)} /></td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         <div style={{ padding: '4px 14px' }}>
@@ -1334,10 +1473,26 @@ function SimMqttPanel() {
   const [running, setRunning]     = useState(false);
   const [simKey, setSimKey]       = useState(null);
   const [error, setError]         = useState(null);
+  const [genDialog, setGenDialog] = useState(null);
   const [jobs, setJobs] = useState([
     { id: 1, topic: 'sim/value1', payload: '0', intervalMs: '1000', qos: '0' },
   ]);
-  const nextId = useRef(2);
+  const nextId   = useRef(2);
+  const simKeyRef = useRef(null);
+  useEffect(() => { simKeyRef.current = simKey; }, [simKey]);
+
+  const onValueChange = useCallback((id, val) => {
+    setJobs(prev => {
+      const next = prev.map(j => j.id === id ? { ...j, payload: val } : j);
+      if (simKeyRef.current) {
+        const job = next.find(j => j.id === id);
+        if (job) setSimMqtt({ key: simKeyRef.current, topic: job.topic, payload: val }).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const { start: startGen, stop: stopGen, stopAll, activeIds: activeGens } = useSignalGen(onValueChange);
 
   const start = async () => {
     setError(null);
@@ -1352,16 +1507,18 @@ function SimMqttPanel() {
   };
 
   const stop = async () => {
+    stopAll();
     if (simKey) { try { await stopSimMqtt({ key: simKey }); } catch {} }
     setRunning(false); setSimKey(null);
   };
 
   const updateJob = (id, field, val) => setJobs(prev => prev.map(j => j.id === id ? { ...j, [field]: val } : j));
-  const removeJob = (id) => setJobs(prev => prev.filter(j => j.id !== id));
+  const removeJob = (id) => { stopGen(id); setJobs(prev => prev.filter(j => j.id !== id)); };
   const addJob = () => setJobs(prev => [...prev, { id: nextId.current++, topic: 'sim/value', payload: '0', intervalMs: '1000', qos: '0' }]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {genDialog && <SignalGenDialog currentValue={genDialog.value} onStart={cfg => { startGen(genDialog.id, cfg); setGenDialog(null); }} onClose={() => setGenDialog(null)} />}
       <SectionLabel right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <input className="input" style={{ width: 220 }} placeholder="mqtt://host:1883" value={brokerUrl} onChange={e => setBrokerUrl(e.target.value)} disabled={running} />
@@ -1375,21 +1532,28 @@ function SimMqttPanel() {
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <table className="data-table" style={{ fontSize: 11 }}>
-          <thead><tr><th>Topic</th><th>Payload</th><th>Interval (ms)</th><th>QoS</th><th style={{ width: 28 }}></th></tr></thead>
+          <thead><tr><th>Topic</th><th>Payload</th><th>Interval (ms)</th><th>QoS</th><th style={{ width: 28 }}></th><th style={{ width: 28 }}></th></tr></thead>
           <tbody>
-            {jobs.map(job => (
-              <tr key={job.id}>
-                <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={job.topic} onChange={e => updateJob(job.id, 'topic', e.target.value)} disabled={running} /></td>
-                <td><input className="input" style={{ width: '100%' }} value={job.payload} onChange={e => updateJob(job.id, 'payload', e.target.value)} /></td>
-                <td><input className="input" style={{ width: 72 }} value={job.intervalMs} onChange={e => updateJob(job.id, 'intervalMs', e.target.value)} disabled={running} /></td>
-                <td>
-                  <select className="input" style={{ width: 52 }} value={job.qos} onChange={e => updateJob(job.id, 'qos', e.target.value)} disabled={running}>
-                    <option value="0">0</option><option value="1">1</option><option value="2">2</option>
-                  </select>
-                </td>
-                <td><IconBtn icon={Trash2} onClick={() => removeJob(job.id)} disabled={running} /></td>
-              </tr>
-            ))}
+            {jobs.map(job => {
+              const genActive = activeGens.has(job.id);
+              return (
+                <tr key={job.id} style={{ background: genActive ? 'rgba(234,179,8,0.05)' : undefined }}>
+                  <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={job.topic} onChange={e => updateJob(job.id, 'topic', e.target.value)} disabled={running} /></td>
+                  <td><input className="input" style={{ width: '100%', color: genActive ? '#eab308' : undefined }} value={job.payload} onChange={e => { stopGen(job.id); updateJob(job.id, 'payload', e.target.value); }} /></td>
+                  <td><input className="input" style={{ width: 72 }} value={job.intervalMs} onChange={e => updateJob(job.id, 'intervalMs', e.target.value)} disabled={running} /></td>
+                  <td>
+                    <select className="input" style={{ width: 52 }} value={job.qos} onChange={e => updateJob(job.id, 'qos', e.target.value)} disabled={running}>
+                      <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+                    </select>
+                  </td>
+                  <td>
+                    <IconBtn icon={MoreHorizontal} title={genActive ? 'Reconfigure signal' : 'Signal generator'} style={{ color: genActive ? '#eab308' : undefined }}
+                      onClick={() => { stopGen(job.id); setGenDialog({ id: job.id, value: job.payload }); }} />
+                  </td>
+                  <td><IconBtn icon={Trash2} onClick={() => removeJob(job.id)} disabled={running} /></td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         <div style={{ padding: '4px 14px' }}>
@@ -1403,16 +1567,34 @@ function SimMqttPanel() {
 }
 
 function SimOpcPanel() {
-  const [port, setPort]       = useState('4841');
-  const [running, setRunning] = useState(false);
-  const [simKey, setSimKey]   = useState(null);
+  const [port, setPort]         = useState('4841');
+  const [running, setRunning]   = useState(false);
+  const [simKey, setSimKey]     = useState(null);
   const [endpoint, setEndpoint] = useState('');
-  const [error, setError]     = useState(null);
+  const [error, setError]       = useState(null);
+  const [genDialog, setGenDialog] = useState(null);
   const [vars, setVars] = useState([
     { id: 1, nodeId: 'Temperature', name: 'Temperature', dataType: 'Double', value: '25.0', updateMs: '0' },
     { id: 2, nodeId: 'Pressure',    name: 'Pressure',    dataType: 'Double', value: '1.013', updateMs: '0' },
   ]);
-  const nextId = useRef(3);
+  const nextId    = useRef(3);
+  const simKeyRef = useRef(null);
+  const varsRef   = useRef(vars);
+  useEffect(() => { simKeyRef.current = simKey; }, [simKey]);
+  useEffect(() => { varsRef.current = vars; }, [vars]);
+
+  const onValueChange = useCallback((id, val) => {
+    setVars(prev => {
+      const next = prev.map(v => v.id === id ? { ...v, value: val } : v);
+      if (simKeyRef.current) {
+        const v = next.find(x => x.id === id);
+        if (v) setSimOpcua({ key: simKeyRef.current, nodeId: v.nodeId, value: Number(val) || 0 }).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const { start: startGen, stop: stopGen, stopAll, activeIds: activeGens } = useSignalGen(onValueChange);
 
   const start = async () => {
     setError(null);
@@ -1427,20 +1609,25 @@ function SimOpcPanel() {
   };
 
   const stop = async () => {
+    stopAll();
     if (simKey) { try { await stopSimOpcua({ key: simKey }); } catch {} }
     setRunning(false); setSimKey(null); setEndpoint('');
   };
 
-  const updateVar = async (id, field, val) => {
-    setVars(prev => prev.map(v => v.id === id ? { ...v, [field]: val } : v));
-    if (running && simKey && field === 'value') {
-      const v = vars.find(x => x.id === id);
-      if (v) try { await setSimOpcua({ key: simKey, nodeId: v.nodeId, value: Number(val) || 0 }); } catch {}
-    }
+  const updateVar = (id, field, val) => {
+    setVars(prev => {
+      const next = prev.map(v => v.id === id ? { ...v, [field]: val } : v);
+      if (field === 'value' && simKeyRef.current) {
+        const v = next.find(x => x.id === id);
+        if (v) setSimOpcua({ key: simKeyRef.current, nodeId: v.nodeId, value: Number(val) || 0 }).catch(() => {});
+      }
+      return next;
+    });
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {genDialog && <SignalGenDialog currentValue={genDialog.value} onStart={cfg => { startGen(genDialog.id, cfg); setGenDialog(null); }} onClose={() => setGenDialog(null)} />}
       <SectionLabel right={
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Port</span>
@@ -1455,22 +1642,29 @@ function SimOpcPanel() {
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
       <div style={{ flex: 1, overflowY: 'auto' }}>
         <table className="data-table" style={{ fontSize: 11 }}>
-          <thead><tr><th>NodeId (s=…)</th><th>Name</th><th>Type</th><th>Value</th><th>Update (ms)</th><th style={{ width: 28 }}></th></tr></thead>
+          <thead><tr><th>NodeId (s=…)</th><th>Name</th><th>Type</th><th>Value</th><th>Update (ms)</th><th style={{ width: 28 }}></th><th style={{ width: 28 }}></th></tr></thead>
           <tbody>
-            {vars.map(v => (
-              <tr key={v.id}>
-                <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={v.nodeId} onChange={e => updateVar(v.id, 'nodeId', e.target.value)} disabled={running} /></td>
-                <td><input className="input" style={{ width: '100%' }} value={v.name} onChange={e => updateVar(v.id, 'name', e.target.value)} disabled={running} /></td>
-                <td>
-                  <select className="input" style={{ fontSize: 11, width: '100%' }} value={v.dataType} onChange={e => updateVar(v.id, 'dataType', e.target.value)} disabled={running}>
-                    {OPC_DATA_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </td>
-                <td><input className="input" style={{ width: 80 }} value={v.value} onChange={e => updateVar(v.id, 'value', e.target.value)} /></td>
-                <td><input className="input" style={{ width: 70 }} placeholder="0 = off" value={v.updateMs} onChange={e => updateVar(v.id, 'updateMs', e.target.value)} disabled={running} /></td>
-                <td><IconBtn icon={Trash2} onClick={() => setVars(prev => prev.filter(x => x.id !== v.id))} disabled={running} /></td>
-              </tr>
-            ))}
+            {vars.map(v => {
+              const genActive = activeGens.has(v.id);
+              return (
+                <tr key={v.id} style={{ background: genActive ? 'rgba(234,179,8,0.05)' : undefined }}>
+                  <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={v.nodeId} onChange={e => updateVar(v.id, 'nodeId', e.target.value)} disabled={running} /></td>
+                  <td><input className="input" style={{ width: '100%' }} value={v.name} onChange={e => updateVar(v.id, 'name', e.target.value)} disabled={running} /></td>
+                  <td>
+                    <select className="input" style={{ fontSize: 11, width: '100%' }} value={v.dataType} onChange={e => updateVar(v.id, 'dataType', e.target.value)} disabled={running}>
+                      {OPC_DATA_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </td>
+                  <td><input className="input" style={{ width: 80, color: genActive ? '#eab308' : undefined }} value={v.value} onChange={e => { stopGen(v.id); updateVar(v.id, 'value', e.target.value); }} /></td>
+                  <td><input className="input" style={{ width: 70 }} placeholder="0 = off" value={v.updateMs} onChange={e => updateVar(v.id, 'updateMs', e.target.value)} disabled={running} /></td>
+                  <td>
+                    <IconBtn icon={MoreHorizontal} title={genActive ? 'Reconfigure signal' : 'Signal generator'} style={{ color: genActive ? '#eab308' : undefined }}
+                      onClick={() => { stopGen(v.id); setGenDialog({ id: v.id, value: v.value }); }} />
+                  </td>
+                  <td><IconBtn icon={Trash2} onClick={() => { stopGen(v.id); setVars(prev => prev.filter(x => x.id !== v.id)); }} disabled={running} /></td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         <div style={{ padding: '4px 14px' }}>
@@ -1483,12 +1677,21 @@ function SimOpcPanel() {
   );
 }
 
+const SIM_UNAVAILABLE_REASON = {
+  'EtherNet/IP':  'No open-source Node.js CIP server exists. The ethernet-ip package is client-only.',
+  'PROFINET / S7': 'PROFINET requires a licensed stack. S7 (nodes7) is also client-only.',
+  'SNMP':         'net-snmp agent support is available. SNMP simulation coming soon.',
+  'IEC 61850':    'node-iec61850 is not published to npm. IEC 61850 simulation coming soon.',
+};
+
 function SimPlaceholderPanel({ protocol }) {
+  const reason = SIM_UNAVAILABLE_REASON[protocol] || `${protocol} simulation is not yet implemented.`;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <SectionLabel>{protocol} Simulator</SectionLabel>
-      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-disabled)', fontSize: 13 }}>
-        {protocol} simulation coming soon
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: 24 }}>
+        <span style={{ fontSize: 13, color: 'var(--text-disabled)' }}>{protocol} simulation not available</span>
+        <span style={{ fontSize: 11, color: 'var(--text-muted)', textAlign: 'center', maxWidth: 400 }}>{reason}</span>
       </div>
     </div>
   );

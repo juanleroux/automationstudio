@@ -905,18 +905,29 @@ router.post('/sim/mqtt/start', async (req, res) => {
       client.once('error',   (e) => { clearTimeout(t); reject(new Error(e.message)); });
     });
 
-    const timers = jobs
+    // Keep mutable jobs array in simStore so /sim/mqtt/set can update payloads live
+    const sim = { type: 'mqtt_sim', client, timers: [], brokerUrl, jobs: jobs.map(j => ({ ...j })) };
+    sim.timers = sim.jobs
       .filter(j => j.topic && parseInt(j.intervalMs) > 0)
-      .map(j => setInterval(
-        () => client.publish(j.topic, String(j.payload ?? ''), { qos: parseInt(j.qos) || 0 }),
-        parseInt(j.intervalMs)
+      .map((_, idx) => setInterval(
+        () => { const j = sim.jobs[idx]; if (j && client.connected) client.publish(j.topic, String(j.payload ?? ''), { qos: parseInt(j.qos) || 0 }); },
+        parseInt(sim.jobs[idx].intervalMs)
       ));
 
-    simStore.set(key, { type: 'mqtt_sim', client, timers, brokerUrl });
-    res.json({ success: true, key, jobCount: timers.length });
+    simStore.set(key, sim);
+    res.json({ success: true, key, jobCount: sim.timers.length });
   } catch (err) {
     res.json({ success: false, error: err.message });
   }
+});
+
+router.post('/sim/mqtt/set', (req, res) => {
+  const { key, topic, payload } = req.body;
+  const sim = simStore.get(key);
+  if (!sim || sim.type !== 'mqtt_sim') return res.status(404).json({ error: 'Simulation not found' });
+  const job = sim.jobs.find(j => j.topic === topic);
+  if (job) job.payload = String(payload ?? '');
+  res.json({ success: true });
 });
 
 router.post('/sim/mqtt/stop', (req, res) => {
