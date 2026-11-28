@@ -14,6 +14,7 @@ import {
   startSimModbus, setSimModbus, stopSimModbus,
   startSimMqtt, setSimMqtt, stopSimMqtt,
   startSimOpcua, setSimOpcua, stopSimOpcua,
+  startSimIec61850, setSimIec61850, stopSimIec61850,
 } from '../../api/client';
 
 // ─── Shared ───────────────────────────────────────────────────────────────────
@@ -1677,11 +1678,122 @@ function SimOpcPanel() {
   );
 }
 
+// ─── IEC 61850 MMS Simulator ──────────────────────────────────────────────────
+
+const IEC_DATA_TYPES = ['float', 'integer', 'unsigned', 'boolean', 'visiblestring'];
+
+function SimIec61850Panel() {
+  const [port, setPort]     = useState('102');
+  const [running, setRunning] = useState(false);
+  const [simKey, setSimKey] = useState(null);
+  const [hint, setHint]     = useState(null);
+  const [error, setError]   = useState(null);
+  const [genDialog, setGenDialog] = useState(null);
+  const [objects, setObjects] = useState([
+    { id: 1, path: 'TEMPLATE/MMXU1.PhV.phsA.cVal.mag.f', dataType: 'float', value: '220.0' },
+    { id: 2, path: 'TEMPLATE/MMXU1.PhV.phsB.cVal.mag.f', dataType: 'float', value: '220.0' },
+    { id: 3, path: 'TEMPLATE/MMXU1.PhV.phsC.cVal.mag.f', dataType: 'float', value: '220.0' },
+    { id: 4, path: 'TEMPLATE/MMXU1.A.phsA.cVal.mag.f',   dataType: 'float', value: '5.0'   },
+  ]);
+
+  const nextId = useRef(5);
+  const simKeyRef = useRef(null);
+  useEffect(() => { simKeyRef.current = simKey; }, [simKey]);
+
+  const onValueChange = useCallback((id, val) => {
+    setObjects(prev => {
+      const next = prev.map(o => o.id === id ? { ...o, value: val } : o);
+      if (simKeyRef.current) {
+        const obj = next.find(o => o.id === id);
+        if (obj) setSimIec61850({ key: simKeyRef.current, path: obj.path, value: val }).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const { start: startGen, stop: stopGen, stopAll, activeIds: activeGens } = useSignalGen(onValueChange);
+
+  const start = async () => {
+    setError(null);
+    try {
+      const r = await startSimIec61850({
+        port: parseInt(port),
+        objects: objects.map(o => ({ path: o.path, dataType: o.dataType, value: o.value })),
+      });
+      if (r.success) { setRunning(true); setSimKey(r.key); setHint(r.hint); }
+      else setError(r.error);
+    } catch (e) { setError(e.message); }
+  };
+
+  const stop = async () => {
+    stopAll();
+    if (simKey) { try { await stopSimIec61850({ key: simKey }); } catch {} }
+    setRunning(false); setSimKey(null); setHint(null);
+  };
+
+  const updateObj = (id, field, val) => setObjects(prev => prev.map(o => o.id === id ? { ...o, [field]: val } : o));
+  const removeObj = (id) => { stopGen(id); setObjects(prev => prev.filter(o => o.id !== id)); };
+  const addObj    = () => setObjects(prev => [...prev, {
+    id: nextId.current++,
+    path: `TEMPLATE/LLN0.Health.stVal`,
+    dataType: 'integer',
+    value: '1',
+  }]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      {genDialog && <SignalGenDialog currentValue={genDialog.value} onStart={cfg => { startGen(genDialog.id, cfg); setGenDialog(null); }} onClose={() => setGenDialog(null)} />}
+      <SectionLabel right={
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Port</span>
+          <input className="input" style={{ width: 70 }} value={port} onChange={e => setPort(e.target.value)} disabled={running} />
+          <button className={`btn ${running ? 'btn-secondary' : 'btn-primary'}`} style={{ padding: '2px 10px', fontSize: 11 }} onClick={running ? stop : start}>
+            {running ? 'Stop' : 'Start Server'}
+          </button>
+          <StatusDot connected={running} connecting={false} />
+          {hint && <span style={{ fontSize: 11, color: '#22c55e' }}>Connect to: {hint}</span>}
+        </div>
+      }>IEC 61850 MMS Simulator</SectionLabel>
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      <div style={{ flex: 1, overflowY: 'auto' }}>
+        <table className="data-table" style={{ fontSize: 11 }}>
+          <thead><tr><th>Object Path (LD/LN.DO.DA)</th><th>Type</th><th>Value</th><th style={{ width: 28 }}></th><th style={{ width: 28 }}></th></tr></thead>
+          <tbody>
+            {objects.map(obj => {
+              const genActive = activeGens.has(obj.id);
+              return (
+                <tr key={obj.id} style={{ background: genActive ? 'rgba(234,179,8,0.05)' : undefined }}>
+                  <td><input className="input" style={{ width: '100%', fontFamily: 'monospace', fontSize: 10 }} value={obj.path} onChange={e => updateObj(obj.id, 'path', e.target.value)} disabled={running} /></td>
+                  <td>
+                    <select className="input" style={{ width: 110 }} value={obj.dataType} onChange={e => updateObj(obj.id, 'dataType', e.target.value)} disabled={running}>
+                      {IEC_DATA_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </td>
+                  <td><input className="input" style={{ width: '100%', color: genActive ? '#eab308' : undefined }} value={obj.value} onChange={e => { stopGen(obj.id); updateObj(obj.id, 'value', e.target.value); if (simKey) setSimIec61850({ key: simKey, path: obj.path, value: e.target.value }).catch(() => {}); }} /></td>
+                  <td>
+                    <IconBtn icon={MoreHorizontal} title={genActive ? 'Reconfigure signal' : 'Signal generator'} style={{ color: genActive ? '#eab308' : undefined }}
+                      onClick={() => { stopGen(obj.id); setGenDialog({ id: obj.id, value: obj.value }); }} />
+                  </td>
+                  <td><IconBtn icon={Trash2} onClick={() => removeObj(obj.id)} disabled={running} /></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <div style={{ padding: '4px 14px' }}>
+          <button className="btn btn-ghost" style={{ fontSize: 11 }} onClick={addObj} disabled={running}>
+            <Plus size={12} style={{ display: 'inline', marginRight: 4 }} />Add Object
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const SIM_UNAVAILABLE_REASON = {
   'EtherNet/IP':  'No open-source Node.js CIP server exists. The ethernet-ip package is client-only.',
   'PROFINET / S7': 'PROFINET requires a licensed stack. S7 (nodes7) is also client-only.',
   'SNMP':         'net-snmp agent support is available. SNMP simulation coming soon.',
-  'IEC 61850':    'node-iec61850 is not published to npm. IEC 61850 simulation coming soon.',
 };
 
 function SimPlaceholderPanel({ protocol }) {
@@ -1703,7 +1815,7 @@ function ModbusTabSplit()   { return <SplitPane top={<ModbusTab />}   bottom={<S
 function EnipTabSplit()     { return <SplitPane top={<EnipTab />}     bottom={<SimPlaceholderPanel protocol="EtherNet/IP" />}   />; }
 function ProfinetTabSplit() { return <SplitPane top={<ProfinetTab />} bottom={<SimPlaceholderPanel protocol="PROFINET / S7" />} />; }
 function SnmpTabSplit()     { return <SplitPane top={<SnmpTab />}     bottom={<SimPlaceholderPanel protocol="SNMP" />}          />; }
-function Iec61850TabSplit() { return <SplitPane top={<Iec61850Tab />} bottom={<SimPlaceholderPanel protocol="IEC 61850" />}     />; }
+function Iec61850TabSplit() { return <SplitPane top={<Iec61850Tab />} bottom={<SimIec61850Panel />}                             />; }
 
 // ─── Main view ────────────────────────────────────────────────────────────────
 

@@ -77,6 +77,10 @@ export const startSimOpcua    = (d) => api.post('/connections/sim/opcua/start', 
 export const setSimOpcua      = (d) => api.post('/connections/sim/opcua/set',      d).then(r => r.data);
 export const stopSimOpcua     = (d) => api.post('/connections/sim/opcua/stop',     d).then(r => r.data);
 
+export const startSimIec61850 = (d) => api.post('/connections/sim/iec61850/start', d).then(r => r.data);
+export const setSimIec61850   = (d) => api.post('/connections/sim/iec61850/set',   d).then(r => r.data);
+export const stopSimIec61850  = (d) => api.post('/connections/sim/iec61850/stop',  d).then(r => r.data);
+
 export const snmpWalk         = (d) => api.post('/connections/snmp/walk',         d).then(r => r.data);
 export const snmpGet          = (d) => api.post('/connections/snmp/get',          d).then(r => r.data);
 export const snmpSet          = (d) => api.post('/connections/snmp/set',          d).then(r => r.data);

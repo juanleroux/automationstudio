@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.201",
+    "subject": "feat: IEC 61850 MMS simulator with configurable data objects and signal generator"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.200",
     "subject": "feat: signal generator dialog on sim items; explain unavailable protocol sims"
   },

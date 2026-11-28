@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const net = require('net');
+const { MmsServer } = require('../lib/mmsSim');
 
 // ─── Session store ────────────────────────────────────────────────────────────
 // key: "opc:host:port" | "mqtt:host:port" | "modbus:host:port:unitId"
@@ -1019,6 +1020,53 @@ router.post('/sim/opcua/stop', async (req, res) => {
   if (sim) {
     sim.timers?.forEach(t => clearInterval(t));
     try { await sim.server.shutdown(0); } catch {}
+    simStore.delete(key);
+  }
+  res.json({ success: true });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// IEC 61850 MMS Simulator
+// ═══════════════════════════════════════════════════════════════════════════════
+
+router.post('/sim/iec61850/start', async (req, res) => {
+  const { port = 102, objects = [] } = req.body;
+
+  const key = `sim:iec61850:${port}`;
+  if (simStore.has(key)) {
+    const sim = simStore.get(key);
+    return res.json({ success: true, key, hint: `localhost:${port}` });
+  }
+
+  const model = {};
+  for (const obj of objects) {
+    if (obj.path) model[obj.path] = { type: obj.dataType || 'float', value: obj.value ?? '0' };
+  }
+
+  const server = new MmsServer(model);
+  try {
+    await server.start(parseInt(port));
+    simStore.set(key, { type: 'iec61850_sim', server, model });
+    res.json({ success: true, key, hint: `localhost:${port}` });
+  } catch (err) {
+    res.json({ success: false, error: err.message });
+  }
+});
+
+router.post('/sim/iec61850/set', (req, res) => {
+  const { key, path, value } = req.body;
+  const sim = simStore.get(key);
+  if (!sim || sim.type !== 'iec61850_sim') return res.status(404).json({ error: 'Simulation not found' });
+  sim.server.setValue(path, String(value ?? ''));
+  sim.model[path] && (sim.model[path].value = String(value ?? ''));
+  res.json({ success: true });
+});
+
+router.post('/sim/iec61850/stop', async (req, res) => {
+  const { key } = req.body;
+  const sim = simStore.get(key);
+  if (sim) {
+    try { await sim.server.stop(); } catch {}
     simStore.delete(key);
   }
   res.json({ success: true });
