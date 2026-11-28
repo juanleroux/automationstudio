@@ -233,28 +233,40 @@ class MmsClient {
       const onHandshake = (chunk) => {
         this._rbuf = Buffer.concat([this._rbuf, chunk]);
         while (this._rbuf.length >= 4) {
-          if (this._rbuf[0] !== 0x03) { this._rbuf = Buffer.alloc(0); return; }
+          if (this._rbuf[0] !== 0x03) {
+            console.log('[mmsClient] Bad TPKT sync byte 0x' + this._rbuf[0].toString(16) + ', discarding buffer');
+            this._rbuf = Buffer.alloc(0); return;
+          }
           const total = (this._rbuf[2] << 8) | this._rbuf[3];
           if (this._rbuf.length < total) return;
           const pkt = this._rbuf.slice(0, total);
           this._rbuf = this._rbuf.slice(total);
 
+          console.log('[mmsClient] handshake pkt phase=' + phase + ' len=' + pkt.length + ' pkt[4..8]=' + pkt.slice(4, 9).toString('hex'));
+
           if (phase === 'cotp') {
             // Expect COTP CC (type 0xD0)
             if (pkt.length >= 6 && (pkt[5] & 0xf0) === 0xd0) {
+              console.log('[mmsClient] COTP CC received, sending MMS Connect');
               phase = 'session';
               sock.write(buildMmsConnect());
+            } else {
+              console.log('[mmsClient] Unexpected COTP packet, pkt[5]=0x' + pkt[5].toString(16));
             }
           } else if (phase === 'session') {
             // Expect Session AC (0x0E) after TPKT(4) + COTP(LI+1)
             const li = pkt[4];
             const sOff = 4 + li + 1;
+            console.log('[mmsClient] Session pkt: li=' + li + ' sOff=' + sOff + ' pkt[sOff]=0x' + (pkt[sOff] || 0).toString(16));
             if (sOff < pkt.length && pkt[sOff] === 0x0e) {
+              console.log('[mmsClient] Session AC received, connection established');
               phase = 'done';
               sock.removeListener('data', onHandshake);
               sock.on('data', (c) => this._onData(c));
               sock.setTimeout(0);
               resolve();
+            } else {
+              console.log('[mmsClient] Unexpected Session packet, expected 0x0e at offset ' + sOff);
             }
           }
         }

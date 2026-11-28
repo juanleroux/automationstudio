@@ -159,9 +159,11 @@ class MmsConn {
     this.model = model;
     this.buf = Buffer.alloc(0);
     this.state = 'IDLE';
+    const remote = `${socket.remoteAddress}:${socket.remotePort}`;
+    console.log('[mmsSim] New TCP connection from', remote);
     socket.on('data', d => { this.buf = Buffer.concat([this.buf, d]); this._drain(); });
-    socket.on('error', () => {});
-    socket.on('close', () => {});
+    socket.on('error', (err) => { console.log('[mmsSim] Socket error from', remote, ':', err.message); });
+    socket.on('close', () => { console.log('[mmsSim] Socket closed from', remote, '(state was', this.state + ')'); });
   }
 
   _drain() {
@@ -203,6 +205,8 @@ class MmsConn {
     }
     if (this.state !== 'CONN') return;
 
+    console.log('[mmsSim] CONN DT received, len:', payload.length, 'hex:', payload.slice(0, 32).toString('hex'));
+
     // Skip Session DT header (01 00)
     let off = payload[0] === 0x01 && payload[1] === 0x00 ? 2 : 0;
 
@@ -221,14 +225,21 @@ class MmsConn {
       }
     }
 
+    console.log('[mmsSim] MMS PDU offset:', off, 'first bytes:', payload.slice(off, off + 8).toString('hex'));
     this._handleMms(payload.slice(off));
   }
 
   _handleMms(buf) {
-    if (!buf || buf.length < 4 || buf[0] !== 0xa0) return;
+    if (!buf || buf.length < 4 || buf[0] !== 0xa0) {
+      console.log('[mmsSim] _handleMms: invalid/empty MMS PDU, buf[0]=', buf && buf.length ? '0x' + buf[0].toString(16) : 'null');
+      return;
+    }
     const { n, sz } = readLen(buf, 1);
     const inner = buf.slice(1 + sz, 1 + sz + n);
-    if (inner[0] !== 0x02) return;
+    if (inner[0] !== 0x02) {
+      console.log('[mmsSim] _handleMms: expected invokeID tag 0x02, got 0x' + inner[0].toString(16));
+      return;
+    }
 
     const { n: idLen, sz: idSz } = readLen(inner, 1);
     let invokeId = 0;
@@ -237,15 +248,23 @@ class MmsConn {
     const svc = inner.slice(1 + idSz + idLen);
     if (!svc.length) return;
 
+    const svcNames = { 0xa1: 'getNameList', 0xa2: 'identify', 0xa4: 'read', 0xa5: 'write' };
+    console.log('[mmsSim] MMS request: invokeId=' + invokeId + ' service=0x' + svc[0].toString(16) + ' (' + (svcNames[svc[0]] || 'unknown') + ')');
+
     let resp;
     switch (svc[0]) {
       case 0xa1: resp = this._getNameList(invokeId, svc); break;
       case 0xa2: resp = buildIdentifyResp(invokeId); break;
       case 0xa4: resp = this._read(invokeId, svc); break;
       case 0xa5: resp = buildWriteResp(invokeId); break;
-      default: return;
+      default:
+        console.log('[mmsSim] Unknown MMS service tag 0x' + svc[0].toString(16));
+        return;
     }
-    if (resp) this.socket.write(wrapTpkt(wrapCotpDt(wrapMmsResponse(resp))));
+    if (resp) {
+      console.log('[mmsSim] Sending MMS response, service=0x' + svc[0].toString(16) + ' len=' + resp.length);
+      this.socket.write(wrapTpkt(wrapCotpDt(wrapMmsResponse(resp))));
+    }
   }
 
   _getNameList(invokeId, svc) {
