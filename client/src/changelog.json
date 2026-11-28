@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.203",
+    "subject": "feat: pure Node.js MMS client for IEC 61850 connect/browse/read (no native deps)"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.202",
     "subject": "fix: normalize Modbus 5-digit register addresses (4xxxx/3xxxx/1xxxx) to 0-based offsets in simulator"
   },

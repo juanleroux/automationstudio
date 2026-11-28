@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const net = require('net');
 const { MmsServer } = require('../lib/mmsSim');
+const { MmsClient } = require('../lib/mmsClient');
 
 // ─── Session store ────────────────────────────────────────────────────────────
 // key: "opc:host:port" | "mqtt:host:port" | "modbus:host:port:unitId"
@@ -502,22 +503,12 @@ router.post('/s7/disconnect', (req, res) => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// IEC 61850 MMS — data model browser and read
+// IEC 61850 MMS — data model browser and read (pure Node.js MMS client)
 // ═══════════════════════════════════════════════════════════════════════════════
-
-const IEC61850_FC = { ST: 0, MX: 1, SP: 2, SV: 3, CF: 4, DC: 5, SG: 6, SE: 7, SR: 8, OR: 9, BL: 10, EX: 11, CO: 12, US: 13, MS: 14, RP: 15, BR: 16, LG: 17, GO: 18, ALL: 99 };
-
-function iecLib() {
-  try { return require('node-iec61850'); }
-  catch { return null; }
-}
 
 router.post('/iec61850/connect', async (req, res) => {
   const { host, port = 102 } = req.body;
   if (!host) return res.status(400).json({ error: 'Host required' });
-
-  const lib = iecLib();
-  if (!lib) return res.status(500).json({ error: 'IEC 61850 package not available — install a compatible Node.js binding (e.g. node-iec61850) and restart the server' });
 
   const key = `iec61850:${host}:${port}`;
   if (store.has(key)) {
@@ -527,25 +518,15 @@ router.post('/iec61850/connect', async (req, res) => {
 
   const start = Date.now();
   try {
-    const conn = new lib.IedConnection();
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        try { conn.destroy(); } catch {}
-        reject(new Error('Connection timed out'));
-      }, 10000);
-      conn.connect(host, parseInt(port), (err) => {
-        clearTimeout(timer);
-        if (err) { try { conn.destroy(); } catch {}; reject(new Error(`Connect error: ${err}`)); }
-        else resolve();
-      });
-    });
+    const client = new MmsClient();
+    await client.connect(host, parseInt(port));
     store.set(key, {
-      type: 'iec61850', conn, lastUsed: Date.now(),
-      close: () => { try { conn.destroy(); } catch {} },
+      type: 'iec61850', client, lastUsed: Date.now(),
+      close: () => client.destroy(),
     });
     res.json({ success: true, sessionId: key, responseTime: Date.now() - start });
   } catch (err) {
-    const msg = err.message.includes('timed out') ? 'Connection timed out'
+    const msg = err.message.includes('timeout') ? 'Connection timed out'
               : err.message.includes('ECONNREFUSED') ? 'Connection refused'
               : err.message;
     res.json({ success: false, error: msg, responseTime: Date.now() - start });
@@ -559,52 +540,21 @@ router.post('/iec61850/browse', async (req, res) => {
   s.lastUsed = Date.now();
 
   try {
-    const conn = s.conn;
     const path = nodePath || '';
     const slashParts = path ? path.split('/') : [];
 
     if (slashParts.length === 0) {
-      // Root: list logical devices
-      const ldList = await new Promise((resolve, reject) => {
-        conn.getServerDirectory(false, (err, list) => {
-          if (err) reject(new Error('Failed to read server directory'));
-          else resolve(list || []);
-        });
-      });
-      return res.json({ success: true, nodes: ldList.map(ld => ({ path: ld, name: ld, type: 'LD', hasChildren: true })) });
+      // Root: list logical devices (MMS domains)
+      const domains = await s.client.getNameList(9, null);
+      return res.json({ success: true, nodes: domains.map(d => ({ path: d, name: d, type: 'LD', hasChildren: true })) });
     }
 
-    if (slashParts.length === 1) {
-      // LD: list logical nodes
-      const lnList = await new Promise((resolve, reject) => {
-        conn.getLogicalDeviceDirectory(path, (err, list) => {
-          if (err) reject(new Error(`Failed to browse ${path}`));
-          else resolve(list || []);
-        });
-      });
-      return res.json({ success: true, nodes: lnList.map(ln => ({ path: `${path}/${ln}`, name: ln, type: 'LN', hasChildren: true })) });
-    }
-
-    if (slashParts.length === 2) {
-      // LN: list data objects with functional constraints
-      const doList = await new Promise((resolve, reject) => {
-        conn.getDataDirectoryFC(path, (err, list) => {
-          if (err) reject(new Error(`Failed to browse ${path}`));
-          else resolve(list || []);
-        });
-      });
-      // items come as "DoName[FC]"
-      const nodes = doList.map(item => {
-        const m = item.match(/^(.+)\[(\w+)\]$/);
-        const doName = m ? m[1] : item;
-        const fc = m ? m[2] : 'ST';
-        const ref = `${path}$${fc}$${doName}`;
-        return { path: ref, name: `${doName} [${fc}]`, doName, fc, type: 'DO', hasChildren: false, isReadable: true, ref };
-      });
-      return res.json({ success: true, nodes });
-    }
-
-    return res.json({ success: true, nodes: [] });
+    // Domain selected: list named variables (logical nodes)
+    const domain = slashParts[0];
+    const lns = await s.client.getNameList(0, domain);
+    return res.json({ success: true, nodes: lns.map(ln => ({
+      path: `${domain}/${ln}`, name: ln, type: 'LN', hasChildren: false, isReadable: true,
+    })) });
   } catch (err) {
     res.json({ success: false, error: err.message });
   }
@@ -617,50 +567,21 @@ router.post('/iec61850/read', async (req, res) => {
   if (!Array.isArray(references) || references.length === 0) return res.status(400).json({ error: 'references required' });
   s.lastUsed = Date.now();
 
-  const lib = iecLib();
-  if (!lib) return res.json({ success: false, error: 'node-iec61850 not available' });
-
-  const ts = new Date().toISOString();
-  const values = [];
-
-  for (const ref of references) {
-    try {
-      // ref: "LDNAME/LNNAME$FC$DONAME" — extract FC
-      const dollarParts = ref.split('$');
-      const fcStr = dollarParts.length > 1 ? dollarParts[1].toUpperCase() : 'ST';
-      const fcNum = IEC61850_FC[fcStr] ?? IEC61850_FC.ST;
-      // node-iec61850 may expose FC as numeric or via lib.FunctionalConstraint
-      const fcArg = lib.FunctionalConstraint ? (lib.FunctionalConstraint[fcStr] ?? fcNum) : fcNum;
-
-      const mmsVal = await new Promise((resolve, reject) => {
-        s.conn.readDataAttributeValue(ref, fcArg, (err, val) => {
-          if (err) reject(new Error(String(err)));
-          else resolve(val);
-        });
-      });
-
-      let value;
-      try {
-        if (mmsVal === null || mmsVal === undefined) {
-          value = null;
-        } else if (typeof mmsVal === 'object' && typeof mmsVal.getType === 'function') {
-          const t = mmsVal.getType();
-          if (t === 10 || t === 11) value = mmsVal.toFloat?.() ?? mmsVal.toString?.() ?? String(mmsVal);
-          else if (t < 10) value = mmsVal.toInt32?.() ?? mmsVal.toString?.() ?? String(mmsVal);
-          else if (t === 20) value = mmsVal.toBoolean?.() ?? mmsVal.toString?.() ?? String(mmsVal);
-          else value = mmsVal.toString?.() ?? String(mmsVal);
-        } else {
-          value = String(mmsVal);
-        }
-      } catch { value = String(mmsVal ?? ''); }
-
-      values.push({ reference: ref, value, timestamp: ts });
-    } catch (err) {
-      values.push({ reference: ref, value: null, error: err.message, timestamp: ts });
-    }
+  try {
+    // Convert IEC 61850 references (DOMAIN/LN$FC$DO) to MMS paths (DOMAIN/LN.DO)
+    const paths = references.map(r => r.replace(/\$/g, '.'));
+    const results = await s.client.read(paths);
+    const ts = new Date().toISOString();
+    const values = references.map((ref, i) => ({
+      reference: ref,
+      value: results[i]?.error ? null : results[i]?.value ?? null,
+      error: results[i]?.error || null,
+      timestamp: ts,
+    }));
+    res.json({ success: true, values });
+  } catch (err) {
+    res.json({ success: false, error: err.message });
   }
-
-  res.json({ success: true, values });
 });
 
 router.post('/iec61850/disconnect', (req, res) => {
