@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.212",
+    "subject": "debug: log first raw bytes from each MMS connection to diagnose Ignition immediate-close"
+  },
+  {
+    "hash": "pending",
+    "date": "2026-11-28",
     "version": "v1.2.211",
     "subject": "fix: persist IEC 61850 sim config to disk and auto-restore on startup so port 102 is open for Ignition before UI is opened"
   },

@@ -161,7 +161,14 @@ class MmsConn {
     this.state = 'IDLE';
     const remote = `${socket.remoteAddress}:${socket.remotePort}`;
     console.log('[mmsSim] New TCP connection from', remote);
-    socket.on('data', d => { this.buf = Buffer.concat([this.buf, d]); this._drain(); });
+    let firstData = true;
+    socket.on('data', d => {
+      if (firstData) {
+        firstData = false;
+        console.log('[mmsSim] First bytes from', remote, '(len=' + d.length + '):', d.slice(0, 32).toString('hex'));
+      }
+      this.buf = Buffer.concat([this.buf, d]); this._drain();
+    });
     socket.on('error', (err) => { console.log('[mmsSim] Socket error from', remote, ':', err.message); });
     socket.on('close', () => { console.log('[mmsSim] Socket closed from', remote, '(state was', this.state + ')'); });
   }
