@@ -1249,6 +1249,7 @@ function SimModbusPanel() {
   const [unitId, setUnitId] = useState('1');
   const [running, setRunning] = useState(false);
   const [simKey, setSimKey]   = useState(null);
+  const [hint, setHint]       = useState(null);
   const [error, setError]     = useState(null);
   const [items, setItems] = useState([
     { id: 1, type: 'HR', addr: '0', name: 'Register 0', value: '0' },
@@ -1262,14 +1263,14 @@ function SimModbusPanel() {
     setError(null);
     try {
       const r = await startSimModbus({ port, unitId, items: toPayload() });
-      if (r.success) { setRunning(true); setSimKey(r.key); }
+      if (r.success) { setRunning(true); setSimKey(r.key); setHint(r.hint || `localhost:${port}`); }
       else setError(r.error);
     } catch (e) { setError(e.message); }
   };
 
   const stop = async () => {
     if (simKey) { try { await stopSimModbus({ key: simKey }); } catch {} }
-    setRunning(false); setSimKey(null);
+    setRunning(false); setSimKey(null); setHint(null);
   };
 
   const sync = async () => {
@@ -1295,7 +1296,7 @@ function SimModbusPanel() {
             {running ? 'Stop' : 'Start Server'}
           </button>
           <StatusDot connected={running} connecting={false} />
-          {running && <span style={{ fontSize: 11, color: '#22c55e' }}>:{port}</span>}
+          {hint && <span style={{ fontSize: 11, color: '#22c55e', fontFamily: 'monospace' }} title="Connect to this address from the panel above">Connect to: {hint}</span>}
         </div>
       }>Modbus TCP Simulator</SectionLabel>
       <ErrorBanner error={error} onDismiss={() => setError(null)} />

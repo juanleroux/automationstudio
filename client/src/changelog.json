@@ -2,6 +2,12 @@
   {
     "hash": "pending",
     "date": "2026-11-28",
+    "version": "v1.2.199",
+    "subject": "fix: Modbus sim async bind error handling; show localhost connect hint"
+  },
+  {
+    "hash": "335a4e7",
+    "date": "2026-11-28",
     "version": "v1.2.198",
     "subject": "feat: split-screen simulation panels on all Connections tabs"
   },

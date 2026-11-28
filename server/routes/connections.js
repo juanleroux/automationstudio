@@ -842,8 +842,23 @@ router.post('/sim/modbus/start', (req, res) => {
     const server = new modbus.ServerTCP(vector, {
       host: '0.0.0.0', port: parseInt(port), debug: false, unitID: parseInt(unitId),
     });
+    // ServerTCP binds asynchronously — wait for listening or error
+    await new Promise((resolve, reject) => {
+      const onError = (err) => { server.close(); reject(err); };
+      server.on('error', onError);
+      // modbus-serial wraps net.Server; the underlying server emits 'listening'
+      const underlying = server._server || server.server;
+      if (underlying) {
+        underlying.once('listening', () => { server.off('error', onError); resolve(); });
+        underlying.once('error', onError);
+      } else {
+        // Fallback: short delay then assume success
+        setTimeout(resolve, 300);
+        server.on('error', onError);
+      }
+    });
     simStore.set(key, { type: 'modbus', server, table, port: parseInt(port) });
-    res.json({ success: true, running: true, key });
+    res.json({ success: true, running: true, key, hint: `localhost:${port}` });
   } catch (err) {
     res.json({ success: false, error: err.message });
   }
